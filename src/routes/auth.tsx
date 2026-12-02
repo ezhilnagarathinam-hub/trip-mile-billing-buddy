@@ -37,7 +37,9 @@ function AuthPage() {
   async function login(e: React.FormEvent) {
     e.preventDefault();
     setBusy("login");
-    const { error } = await supabase.auth.signInWithPassword({ email: f.email, password: f.password });
+    const raw = f.email.trim();
+    const email = raw.includes("@") ? raw : `${raw.toLowerCase()}@ramantravels.com`;
+    const { error } = await supabase.auth.signInWithPassword({ email, password: f.password });
     setBusy(null);
     if (error) { toast.error(error.message); return; }
     go();
@@ -74,9 +76,12 @@ function AuthPage() {
     <div className="flex min-h-screen flex-col bg-ink">
       <div className="stripes h-2" />
       <div className="flex flex-1 items-center justify-center p-4">
-        <div className="w-full max-w-md rounded-xl bg-card p-6 shadow-2xl">
-          <div className="mb-3"><BackButton to="/" label="Back to home" /></div>
-          <Logo className="mb-6 justify-center" />
+        <div className="w-full max-w-md overflow-hidden rounded-2xl border border-primary/30 bg-card shadow-2xl">
+          <div className="bg-ink px-6 py-4 text-ink-foreground border-b border-primary/20">
+            <div className="mb-2"><BackButton to="/" label="Back to home" /></div>
+            <Logo className="justify-center" />
+          </div>
+          <div className="p-6">
           <div className="mb-6 grid grid-cols-2 gap-2">
             <Button variant="secondary" disabled={!!busy} onClick={() => demo("admin")}>
               <ShieldCheck className="mr-1 h-4 w-4" />{busy === "admin" ? "Opening…" : "Demo Admin"}
@@ -92,7 +97,7 @@ function AuthPage() {
             </TabsList>
             <TabsContent value="login">
               <form onSubmit={login} className="space-y-3 pt-3">
-                <div><Label>Email</Label><Input type="email" required value={f.email} onChange={set("email")} /></div>
+                <div><Label>Username or Email</Label><Input type="text" placeholder="Ramancabs or your email" required value={f.email} onChange={set("email")} /></div>
                 <div><Label>Password</Label><Input type="password" required value={f.password} onChange={set("password")} /></div>
                 <Button className="w-full" disabled={!!busy}>Login</Button>
               </form>
@@ -108,6 +113,7 @@ function AuthPage() {
               </form>
             </TabsContent>
           </Tabs>
+          </div>
         </div>
       </div>
     </div>

@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 
 const DEMO = {
-  admin: { email: "admin@ramantravels.demo", password: "RamanAdmin@123", name: "Raman (Admin)", phone: "9942409322" },
+  admin: { email: "ramancabs@ramantravels.com", password: "Arun@123", name: "Ramancabs", phone: "9942409322" },
   driver: { email: "driver@ramantravels.demo", password: "RamanDriver@123", name: "Kumar (Demo Driver)", phone: "9786129527" },
 } as const;
 

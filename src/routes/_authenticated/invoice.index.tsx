@@ -44,7 +44,10 @@ function Pick() {
             {list.map((t) => (
               <Link key={t.id} to="/invoice/$tripId" params={{ tripId: t.id }} className="flex items-center justify-between rounded-md border p-3 hover:bg-accent">
                 <div>
-                  <div className="font-semibold">{t.trip_code} · {t.customer_name}</div>
+                  <div className="font-semibold flex items-center gap-2">
+                    <span>{t.trip_code} · {t.customer_name}</span>
+                    {t.trip_type && <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[11px] font-normal text-primary">{t.trip_type}</span>}
+                  </div>
                   <div className="text-xs text-muted-foreground">{t.customer_phone} · {fmtDT(t.start_time)}</div>
                 </div>
                 <div className="flex items-center gap-2">

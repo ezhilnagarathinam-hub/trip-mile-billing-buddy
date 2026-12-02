@@ -9,8 +9,15 @@ export type Charge = { name: string; amount: number };
 export const inr = (n: number) =>
   "₹" + Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 });
 
-export const fmtDT = (s?: string | null) =>
-  s ? new Date(s).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "—";
+export const fmtDT = (s?: string | null) => {
+  if (!s) return "—";
+  try {
+    const d = new Date(s);
+    return isNaN(d.getTime()) ? "—" : d.toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" });
+  } catch {
+    return "—";
+  }
+};
 
 export const fmtDur = (min: number) => `${Math.floor((min || 0) / 60)}h ${(min || 0) % 60}m`;
 
@@ -20,6 +27,37 @@ export const waPhone = (p: string) => {
 };
 
 export const normalizeCancellationReason = (reason: string) => reason.trim() || null;
+
+export function groupTripsByDay<T extends {
+  start_time?: string | null;
+  created_at: string;
+  distance_km?: number | null;
+  total_amount?: number | null;
+  driver_bata?: number | null;
+}>(trips: T[]) {
+  const map = new Map<string, T[]>();
+  trips.forEach((t) => {
+    const raw = t.start_time || t.created_at || new Date().toISOString();
+    const d = new Date(raw);
+    const dateKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    if (!map.has(dateKey)) map.set(dateKey, []);
+    map.get(dateKey)!.push(t);
+  });
+  return Array.from(map.entries())
+    .sort((a, b) => b[0].localeCompare(a[0]))
+    .map(([dateKey, dayTrips]) => {
+      const d = new Date(dateKey);
+      const isToday = new Date().toDateString() === d.toDateString();
+      const isYesterday = new Date(Date.now() - 86400000).toDateString() === d.toDateString();
+      const displayDate = isToday ? `Today (${d.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })})`
+        : isYesterday ? `Yesterday (${d.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })})`
+        : d.toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+      const totalKm = dayTrips.reduce((s, t) => s + Number(t.distance_km || 0), 0);
+      const totalAmount = dayTrips.reduce((s, t) => s + Number(t.total_amount || 0), 0);
+      const totalBata = dayTrips.reduce((s, t) => s + Number(t.driver_bata || 0), 0);
+      return { dateKey, displayDate, trips: dayTrips, totalKm, totalAmount, totalBata };
+    });
+}
 
 export function summarizeDriverBata<T extends {
   driver_id: string;
@@ -60,6 +98,7 @@ export function calcTotal(t: {
   distance_km: number; rate_per_km: number; up_down: boolean; driver_bata: number;
   admin_charges: Charge[]; extra_charges: Charge[]; cab_charge?: number;
   minimum_km?: number; minimum_fare?: number; driver_bata_included?: boolean;
+  advance_amount?: number;
 }) {
   const distanceCharge = calcDistanceCharge(t);
   const { billedKm } = distanceCharge;
@@ -67,7 +106,10 @@ export function calcTotal(t: {
   const sum = (a: Charge[]) => a.reduce((s, c) => s + Number(c.amount || 0), 0);
   const cabCharge = Number(t.cab_charge || 0);
   const bataCharge = t.driver_bata_included === false ? 0 : Number(t.driver_bata || 0);
-  return { billedKm, kmCharge, distanceCharge, cabCharge, bataCharge, total: kmCharge + bataCharge + sum(t.admin_charges) + sum(t.extra_charges) + cabCharge };
+  const grossTotal = kmCharge + bataCharge + sum(t.admin_charges) + sum(t.extra_charges) + cabCharge;
+  const advanceAmount = Math.max(0, Number(t.advance_amount || 0));
+  const total = Math.max(0, grossTotal - advanceAmount);
+  return { billedKm, kmCharge, distanceCharge, cabCharge, bataCharge, grossTotal, advanceAmount, total };
 }
 
 export const statusStyle: Record<string, string> = {

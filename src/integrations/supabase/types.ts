@@ -121,26 +121,38 @@ export type Database = {
       }
       profiles: {
         Row: {
+          address: string | null
           created_at: string
+          dob: string | null
           email: string
+          emergency_contact: string | null
           full_name: string
           id: string
+          license_no: string | null
           phone: string
           status: string
         }
         Insert: {
+          address?: string | null
           created_at?: string
+          dob?: string | null
           email?: string
+          emergency_contact?: string | null
           full_name?: string
           id: string
+          license_no?: string | null
           phone?: string
           status?: string
         }
         Update: {
+          address?: string | null
           created_at?: string
+          dob?: string | null
           email?: string
+          emergency_contact?: string | null
           full_name?: string
           id?: string
+          license_no?: string | null
           phone?: string
           status?: string
         }
@@ -226,6 +238,9 @@ export type Database = {
           start_address: string
           start_lat: number | null
           start_lng: number | null
+          start_odometer: number | null
+          end_odometer: number | null
+          advance_amount: number | null
           start_time: string | null
           status: string
           total_amount: number
@@ -274,6 +289,9 @@ export type Database = {
           start_address?: string
           start_lat?: number | null
           start_lng?: number | null
+          start_odometer?: number | null
+          end_odometer?: number | null
+          advance_amount?: number | null
           start_time?: string | null
           status?: string
           total_amount?: number
@@ -322,6 +340,9 @@ export type Database = {
           start_address?: string
           start_lat?: number | null
           start_lng?: number | null
+          start_odometer?: number | null
+          end_odometer?: number | null
+          advance_amount?: number | null
           start_time?: string | null
           status?: string
           total_amount?: number
