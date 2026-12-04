@@ -59,13 +59,33 @@ function AuthPage() {
   }
   async function demo(role: "admin" | "driver") {
     setBusy(role);
+    const fallbackCreds =
+      role === "admin"
+        ? { email: "ramancabs@ramantravels.com", password: "Arun@123" }
+        : { email: "driver@ramantravels.demo", password: "RamanDriver@123" };
     try {
+      // Try direct client login first so Vercel/static deployments don't fail on server functions
+      const direct = await supabase.auth.signInWithPassword(fallbackCreds);
+      if (!direct.error) {
+        go();
+        return;
+      }
+      // Fallback to server function to provision demo user if it doesn't exist yet
       const c = await demoFn({ data: { role } });
       const { error } = await supabase.auth.signInWithPassword(c);
       if (error) throw error;
       go();
     } catch (err) {
-      toast.error((err as Error).message);
+      const msg = (err as Error)?.message || "Demo login failed";
+      if (msg.includes("530") || msg.includes("HTTP") || msg.includes("fetch")) {
+        toast.error(
+          role === "admin"
+            ? "Demo Admin account not found in Supabase yet. Run supabase/create_admin.sql in Supabase SQL Editor, or log in with your email."
+            : "Demo Driver account not found in Supabase yet. Please sign up as a driver or add SUPABASE_SERVICE_ROLE_KEY in Vercel."
+        );
+      } else {
+        toast.error(msg);
+      }
     } finally {
       setBusy(null);
     }
