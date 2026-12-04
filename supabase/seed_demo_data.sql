@@ -32,7 +32,23 @@ DECLARE
   sedan_id uuid;
   suv_id uuid;
   trip1_id uuid;
+  outstation_type text := 'Outstation';
+  local_type text := 'Local Trip';
+  day_type text := 'Day Rent';
 BEGIN
+  SELECT COALESCE(
+    (SELECT item->>'name' FROM public.settings s, jsonb_array_elements(COALESCE(s.trip_type_configs, '[]'::jsonb)) item WHERE s.id = 1 AND lower(item->>'name') LIKE '%outstation%' LIMIT 1),
+    (SELECT item->>'name' FROM public.settings s, jsonb_array_elements(COALESCE(s.trip_type_configs, '[]'::jsonb)) item WHERE s.id = 1 LIMIT 1),
+    'Outstation'
+  ) INTO outstation_type;
+  SELECT COALESCE(
+    (SELECT item->>'name' FROM public.settings s, jsonb_array_elements(COALESCE(s.trip_type_configs, '[]'::jsonb)) item WHERE s.id = 1 AND lower(item->>'name') LIKE '%local%' LIMIT 1),
+    outstation_type
+  ) INTO local_type;
+  SELECT COALESCE(
+    (SELECT item->>'name' FROM public.settings s, jsonb_array_elements(COALESCE(s.trip_type_configs, '[]'::jsonb)) item WHERE s.id = 1 AND lower(item->>'name') LIKE '%day%' LIMIT 1),
+    outstation_type
+  ) INTO day_type;
   -- 1. Demo Admin Account (ramancabs@ramantravels.com / Arun@123)
   IF EXISTS (SELECT 1 FROM auth.users WHERE email = admin_email) THEN
     SELECT id INTO admin_id FROM auth.users WHERE email = admin_email;
@@ -131,7 +147,7 @@ BEGIN
     '[{"name":"Toll / Parking (avg)","amount":150}]'::jsonb,
     '[{"name":"Hill Station Permit","amount":200}]'::jsonb,
     2770, 'upi://pay?pa=ramancabs@okaxis&pn=Raman%20Travels',
-    'Outstation trip', 'closed', now() - interval '2 days', now() - interval '2 days', now() - interval '1 day', now() - interval '2 days 6 hours'
+    outstation_type, 'closed', now() - interval '2 days', now() - interval '2 days', now() - interval '1 day', now() - interval '2 days 6 hours'
   ) ON CONFLICT (trip_code) DO NOTHING;
 
   -- Trip 2: Paid Local Trip with Bata OFF invoice (shows in Admin Driver Bata Company Payout)
@@ -154,7 +170,7 @@ BEGIN
     '[{"name":"Airport Parking","amount":80}]'::jsonb,
     '[]'::jsonb,
     339, 'upi://pay?pa=ramancabs@okaxis&pn=Raman%20Travels',
-    'Local trip', 'paid', now() - interval '1 day 3 hours', now() - interval '1 day 2 hours', now() - interval '1 day 4 hours'
+    local_type, 'paid', now() - interval '1 day 3 hours', now() - interval '1 day 2 hours', now() - interval '1 day 4 hours'
   ) ON CONFLICT (trip_code) DO NOTHING;
 
   -- Trip 3: Unpaid Invoiced Outstation Trip (with Advance — ready to test WhatsApp share & Mark Paid)
@@ -177,7 +193,7 @@ BEGIN
     '[{"name":"Highway Toll","amount":240}]'::jsonb,
     '[]'::jsonb,
     2100, 'upi://pay?pa=ramancabs@okaxis&pn=Raman%20Travels',
-    'Outstation trip', 'invoiced', now() - interval '45 minutes', now() - interval '6 hours'
+    outstation_type, 'invoiced', now() - interval '45 minutes', now() - interval '6 hours'
   ) ON CONFLICT (trip_code) DO NOTHING;
 
   -- Trip 4: Completed Trip Ready to Invoice (with ₹500 Advance)
@@ -196,7 +212,7 @@ BEGIN
     11.0450, 76.9010, 'Marudhamalai Temple, Coimbatore',
     22, 52515, 52537, 500, 160,
     15, false, 330, 300, false,
-    'Day rent', 'completed', now() - interval '3 hours'
+    day_type, 'completed', now() - interval '3 hours'
   ) ON CONFLICT (trip_code) DO NOTHING;
 
   -- 5. Sample Driver Bata Payout Bill
