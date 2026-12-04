@@ -5,7 +5,13 @@
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
--- Ensure latest columns exist on trips
+-- Ensure latest columns exist on profiles and trips
+ALTER TABLE public.profiles
+  ADD COLUMN IF NOT EXISTS license_no text DEFAULT '',
+  ADD COLUMN IF NOT EXISTS dob text DEFAULT '',
+  ADD COLUMN IF NOT EXISTS address text DEFAULT '',
+  ADD COLUMN IF NOT EXISTS emergency_contact text DEFAULT '';
+
 ALTER TABLE public.trips
   ADD COLUMN IF NOT EXISTS start_odometer numeric,
   ADD COLUMN IF NOT EXISTS end_odometer numeric,
