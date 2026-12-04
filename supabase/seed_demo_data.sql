@@ -215,16 +215,13 @@ BEGIN
     day_type, 'completed', now() - interval '3 hours'
   ) ON CONFLICT (trip_code) DO NOTHING;
 
-  -- 5. Sample Driver Bata Payout Bill
-  SELECT id INTO trip1_id FROM public.trips WHERE trip_code = 'RT-DEMO-101' LIMIT 1;
-  IF trip1_id IS NOT NULL THEN
-    INSERT INTO public.driver_bata_bills (
-      bill_code, driver_id, driver_name, driver_phone, amount, note, trip_ids, status, created_by, paid_at
-    ) VALUES (
-      'BB-DEMO01', driver_id, 'Kumar (Demo Driver)', '9786129527', 400,
-      'Demo settled bata payout for RT-DEMO-101', ARRAY[trip1_id], 'paid', admin_id, now() - interval '1 day'
-    ) ON CONFLICT (bill_code) DO NOTHING;
-  END IF;
+  -- 5. Sample Driver Bata Payout Bill (Direct Payout)
+  INSERT INTO public.driver_bata_bills (
+    bill_code, driver_id, driver_name, driver_phone, amount, note, trip_ids, status, created_by, paid_at
+  ) VALUES (
+    'BB-DEMO01', driver_id, 'Kumar (Demo Driver)', '9786129527', 300,
+    'Demo settled bata payout for Kumar', '{}'::uuid[], 'paid', admin_id, now() - interval '1 day'
+  ) ON CONFLICT (bill_code) DO NOTHING;
 
   RAISE NOTICE 'Demo accounts and sample showcase data seeded successfully.';
 END $$;
