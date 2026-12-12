@@ -92,6 +92,13 @@
       "when": 1795078036232,
       "tag": "0012_add_trip_type_pricing_and_bata_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797054577150,
+      "tag": "0013_restrict_pricing_and_charge_list_reads",
+      "breakpoints": true
     }
   ]
 }
