@@ -124,27 +124,39 @@ export type Database = {
       }
       profiles: {
         Row: {
+          address: string | null
           created_at: string
+          dob: string | null
           email: string
+          emergency_contact: string | null
           full_name: string
           id: string
+          license_no: string | null
           phone: string
           status: string
         }
         ComputedFields: never
         Insert: {
+          address?: string | null
           created_at?: string
+          dob?: string | null
           email?: string
+          emergency_contact?: string | null
           full_name?: string
           id: string
+          license_no?: string | null
           phone?: string
           status?: string
         }
         Update: {
+          address?: string | null
           created_at?: string
+          dob?: string | null
           email?: string
+          emergency_contact?: string | null
           full_name?: string
           id?: string
+          license_no?: string | null
           phone?: string
           status?: string
         }
@@ -193,6 +205,7 @@ export type Database = {
       trips: {
         Row: {
           admin_charges: NonNullable<Json>
+          advance_amount: number | null
           cab_charge: number
           cab_details: string | null
           cab_type: string | null
@@ -217,6 +230,7 @@ export type Database = {
           end_address: string
           end_lat: number | null
           end_lng: number | null
+          end_odometer: number | null
           end_time: string | null
           extra_charges: NonNullable<Json>
           guests: number
@@ -231,6 +245,7 @@ export type Database = {
           start_address: string
           start_lat: number | null
           start_lng: number | null
+          start_odometer: number | null
           start_time: string | null
           status: string
           total_amount: number
@@ -242,6 +257,7 @@ export type Database = {
         ComputedFields: never
         Insert: {
           admin_charges?: NonNullable<Json>
+          advance_amount?: number | null
           cab_charge?: number
           cab_details?: string | null
           cab_type?: string | null
@@ -266,6 +282,7 @@ export type Database = {
           end_address?: string
           end_lat?: number | null
           end_lng?: number | null
+          end_odometer?: number | null
           end_time?: string | null
           extra_charges?: NonNullable<Json>
           guests?: number
@@ -280,6 +297,7 @@ export type Database = {
           start_address?: string
           start_lat?: number | null
           start_lng?: number | null
+          start_odometer?: number | null
           start_time?: string | null
           status?: string
           total_amount?: number
@@ -290,6 +308,7 @@ export type Database = {
         }
         Update: {
           admin_charges?: NonNullable<Json>
+          advance_amount?: number | null
           cab_charge?: number
           cab_details?: string | null
           cab_type?: string | null
@@ -314,6 +333,7 @@ export type Database = {
           end_address?: string
           end_lat?: number | null
           end_lng?: number | null
+          end_odometer?: number | null
           end_time?: string | null
           extra_charges?: NonNullable<Json>
           guests?: number
@@ -328,6 +348,7 @@ export type Database = {
           start_address?: string
           start_lat?: number | null
           start_lng?: number | null
+          start_odometer?: number | null
           start_time?: string | null
           status?: string
           total_amount?: number

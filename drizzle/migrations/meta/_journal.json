@@ -99,6 +99,20 @@
       "when": 1797054577150,
       "tag": "0013_restrict_pricing_and_charge_list_reads",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797054641776,
+      "tag": "0014_add_trip_odometer_and_advance_fields",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1797054658232,
+      "tag": "0015_add_driver_profile_detail_fields",
+      "breakpoints": true
     }
   ]
 }
