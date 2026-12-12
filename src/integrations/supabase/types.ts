@@ -26,6 +26,7 @@ export type Database = {
           name: string
           seats: number
         }
+        ComputedFields: never
         Insert: {
           ac?: boolean
           active?: boolean
@@ -58,6 +59,7 @@ export type Database = {
           id: string
           name: string
         }
+        ComputedFields: never
         Insert: {
           active?: boolean
           amount?: number
@@ -89,6 +91,7 @@ export type Database = {
           status: string
           trip_ids: string[]
         }
+        ComputedFields: never
         Insert: {
           amount?: number
           bill_code?: string
@@ -121,38 +124,27 @@ export type Database = {
       }
       profiles: {
         Row: {
-          address: string | null
           created_at: string
-          dob: string | null
           email: string
-          emergency_contact: string | null
           full_name: string
           id: string
-          license_no: string | null
           phone: string
           status: string
         }
+        ComputedFields: never
         Insert: {
-          address?: string | null
           created_at?: string
-          dob?: string | null
           email?: string
-          emergency_contact?: string | null
           full_name?: string
           id: string
-          license_no?: string | null
           phone?: string
           status?: string
         }
         Update: {
-          address?: string | null
           created_at?: string
-          dob?: string | null
           email?: string
-          emergency_contact?: string | null
           full_name?: string
           id?: string
-          license_no?: string | null
           phone?: string
           status?: string
         }
@@ -167,10 +159,11 @@ export type Database = {
           minimum_fare: number
           minimum_km: number
           rate_per_km: number
-          trip_type_configs: Json
+          trip_type_configs: NonNullable<Json>
           up_down: boolean
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           default_payment_link?: string
           driver_bata?: number
@@ -179,7 +172,7 @@ export type Database = {
           minimum_fare?: number
           minimum_km?: number
           rate_per_km?: number
-          trip_type_configs?: Json
+          trip_type_configs?: NonNullable<Json>
           up_down?: boolean
           updated_at?: string
         }
@@ -191,7 +184,7 @@ export type Database = {
           minimum_fare?: number
           minimum_km?: number
           rate_per_km?: number
-          trip_type_configs?: Json
+          trip_type_configs?: NonNullable<Json>
           up_down?: boolean
           updated_at?: string
         }
@@ -199,7 +192,7 @@ export type Database = {
       }
       trips: {
         Row: {
-          admin_charges: Json
+          admin_charges: NonNullable<Json>
           cab_charge: number
           cab_details: string | null
           cab_type: string | null
@@ -225,7 +218,7 @@ export type Database = {
           end_lat: number | null
           end_lng: number | null
           end_time: string | null
-          extra_charges: Json
+          extra_charges: NonNullable<Json>
           guests: number
           id: string
           invoiced_at: string | null
@@ -238,9 +231,6 @@ export type Database = {
           start_address: string
           start_lat: number | null
           start_lng: number | null
-          start_odometer: number | null
-          end_odometer: number | null
-          advance_amount: number | null
           start_time: string | null
           status: string
           total_amount: number
@@ -249,8 +239,9 @@ export type Database = {
           up_down: boolean
           vehicle_no: string
         }
+        ComputedFields: never
         Insert: {
-          admin_charges?: Json
+          admin_charges?: NonNullable<Json>
           cab_charge?: number
           cab_details?: string | null
           cab_type?: string | null
@@ -276,7 +267,7 @@ export type Database = {
           end_lat?: number | null
           end_lng?: number | null
           end_time?: string | null
-          extra_charges?: Json
+          extra_charges?: NonNullable<Json>
           guests?: number
           id?: string
           invoiced_at?: string | null
@@ -289,9 +280,6 @@ export type Database = {
           start_address?: string
           start_lat?: number | null
           start_lng?: number | null
-          start_odometer?: number | null
-          end_odometer?: number | null
-          advance_amount?: number | null
           start_time?: string | null
           status?: string
           total_amount?: number
@@ -301,7 +289,7 @@ export type Database = {
           vehicle_no?: string
         }
         Update: {
-          admin_charges?: Json
+          admin_charges?: NonNullable<Json>
           cab_charge?: number
           cab_details?: string | null
           cab_type?: string | null
@@ -327,7 +315,7 @@ export type Database = {
           end_lat?: number | null
           end_lng?: number | null
           end_time?: string | null
-          extra_charges?: Json
+          extra_charges?: NonNullable<Json>
           guests?: number
           id?: string
           invoiced_at?: string | null
@@ -340,9 +328,6 @@ export type Database = {
           start_address?: string
           start_lat?: number | null
           start_lng?: number | null
-          start_odometer?: number | null
-          end_odometer?: number | null
-          advance_amount?: number | null
           start_time?: string | null
           status?: string
           total_amount?: number
@@ -359,6 +344,7 @@ export type Database = {
           role: Database["public"]["Enums"]["app_role"]
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           id?: string
           role: Database["public"]["Enums"]["app_role"]
