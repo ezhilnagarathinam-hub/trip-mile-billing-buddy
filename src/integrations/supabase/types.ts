@@ -246,6 +246,10 @@ export type Database = {
           start_lat: number | null
           start_lng: number | null
           start_odometer: number | null
+          start_odometer_photo: string | null
+          end_odometer_photo: string | null
+          odometer_verified: boolean
+          odometer_verified_at: string | null
           start_time: string | null
           status: string
           total_amount: number
@@ -298,6 +302,10 @@ export type Database = {
           start_lat?: number | null
           start_lng?: number | null
           start_odometer?: number | null
+          start_odometer_photo?: string | null
+          end_odometer_photo?: string | null
+          odometer_verified?: boolean
+          odometer_verified_at?: string | null
           start_time?: string | null
           status?: string
           total_amount?: number
@@ -349,6 +357,10 @@ export type Database = {
           start_lat?: number | null
           start_lng?: number | null
           start_odometer?: number | null
+          start_odometer_photo?: string | null
+          end_odometer_photo?: string | null
+          odometer_verified?: boolean
+          odometer_verified_at?: string | null
           start_time?: string | null
           status?: string
           total_amount?: number

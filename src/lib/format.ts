@@ -86,11 +86,12 @@ export function calcDistanceCharge(t: {
   distance_km: number; rate_per_km: number; up_down: boolean;
   minimum_km?: number; minimum_fare?: number;
 }) {
-  const billedKm = Number(t.distance_km) * (t.up_down ? 2 : 1);
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+  const billedKm = round2(Math.max(0, Number(t.distance_km || 0)) * (t.up_down ? 2 : 1));
   const minimumKm = Math.max(0, Number(t.minimum_km || 0));
   const fixedFare = minimumKm > 0 ? Math.max(0, Number(t.minimum_fare || 0)) : 0;
-  const extraKm = minimumKm > 0 ? Math.max(0, billedKm - minimumKm) : billedKm;
-  const extraKmCharge = Math.round(extraKm * Number(t.rate_per_km));
+  const extraKm = minimumKm > 0 ? round2(Math.max(0, billedKm - minimumKm)) : billedKm;
+  const extraKmCharge = Math.round(extraKm * Math.max(0, Number(t.rate_per_km || 0)));
   return { billedKm, fixedFare, extraKm, extraKmCharge, total: fixedFare + extraKmCharge };
 }
 

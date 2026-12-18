@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { toPng } from "html-to-image";
 import { toast } from "sonner";
-import { Download, Mail, MessageCircle, MessageSquare, Plus, Share2, Trash2, CheckCircle2, Heart, Copy, Ban, Car, MapPin, RefreshCw, Gauge, Receipt, ChevronDown, ChevronUp, Pencil, Phone } from "lucide-react";
+import { Download, Mail, MessageCircle, MessageSquare, Plus, Share2, Trash2, CheckCircle2, Heart, Copy, Ban, Car, MapPin, RefreshCw, Gauge, Receipt, ChevronDown, ChevronUp, Pencil, Phone, Camera, ShieldCheck } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import type { Tables, TablesUpdate } from "@/integrations/supabase/types";
 import { useMe } from "@/hooks/use-auth";
@@ -21,7 +21,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { BRAND, calcDistanceCharge, calcTotal, fmtDT, fmtDur, inr, normalizeCancellationReason, statusStyle, waPhone, type Charge } from "@/lib/format";
-import { getStoredQr, getTripTypeCharges } from "@/lib/trip-types";
+import { getStoredQr, getTripTypeCharges, parseTripTypes, getEffectiveTripRates } from "@/lib/trip-types";
 
 export const Route = createFileRoute("/_authenticated/invoice/$tripId")({
   head: () => ({ meta: [
@@ -65,12 +65,15 @@ function InvoicePage() {
   const [extras, setExtras] = useState<Charge[]>([]);
   const [link, setLink] = useState("");
   const [cabType, setCabType] = useState("");
+  const [tripType, setTripType] = useState("");
   const [vehicleNo, setVehicleNo] = useState("");
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
   const [customerEmail, setCustomerEmail] = useState("");
   const [startOdo, setStartOdo] = useState("");
   const [endOdo, setEndOdo] = useState("");
+  const [distanceSource, setDistanceSource] = useState<"odometer" | "map">("map");
+  const [mapKm, setMapKm] = useState<number | null>(null);
   const [advance, setAdvance] = useState("0");
   const [editingAdvance, setEditingAdvance] = useState(false);
   const [showTripEdit, setShowTripEdit] = useState(false);
@@ -85,9 +88,28 @@ function InvoicePage() {
 
   useEffect(() => {
     if (!trip || !q.data) return;
-    setKm(String(trip.distance_km)); setRate(String(trip.rate_per_km)); setMinimumKm(String(trip.minimum_km)); setMinimumFare(String(trip.minimum_fare)); setBata(String(trip.driver_bata));
+    setKm(String(trip.distance_km));
+    let initialRate = String(trip.rate_per_km);
+    let initialMinKm = String(trip.minimum_km);
+    let initialMinFare = String(trip.minimum_fare);
+    let initialBata = String(trip.driver_bata);
+    if (!trip.invoiced_at && trip.cab_type && q.data.settings?.trip_type_configs) {
+      const allTypes = parseTripTypes(q.data.settings.trip_type_configs);
+      const matchedType = allTypes.find((t) => t.name.toLowerCase() === (trip.trip_type || "").toLowerCase()) || allTypes[0];
+      if (matchedType) {
+        const effective = getEffectiveTripRates(matchedType, trip.cab_type);
+        initialRate = String(effective.rate_per_km);
+        initialMinKm = String(effective.minimum_km);
+        initialMinFare = String(effective.minimum_fare);
+        if (matchedType.driver_bata_enabled) {
+          initialBata = String(effective.driver_bata_value);
+        }
+      }
+    }
+    setRate(initialRate); setMinimumKm(initialMinKm); setMinimumFare(initialMinFare); setBata(initialBata);
     setUpDown(trip.up_down); setLink(trip.payment_link);
     setCabType(trip.cab_type ?? "");
+    setTripType(trip.trip_type ?? "");
     setVehicleNo(trip.vehicle_no ?? "");
     let fallbackStartOdo = "";
     let fallbackEndOdo = "";
@@ -99,8 +121,26 @@ function InvoicePage() {
     } catch {
       // Ignore storage errors
     }
-    setStartOdo(trip.start_odometer != null ? String(trip.start_odometer) : fallbackStartOdo);
-    setEndOdo(trip.end_odometer != null ? String(trip.end_odometer) : fallbackEndOdo);
+    const resolvedStartOdo = trip.start_odometer != null ? String(trip.start_odometer) : fallbackStartOdo;
+    const resolvedEndOdo = trip.end_odometer != null ? String(trip.end_odometer) : fallbackEndOdo;
+    setStartOdo(resolvedStartOdo);
+    setEndOdo(resolvedEndOdo);
+    const sOdoNum = Number(resolvedStartOdo);
+    const eOdoNum = Number(resolvedEndOdo);
+    const hasValidOdo = resolvedStartOdo.trim() !== "" && resolvedEndOdo.trim() !== "" && !isNaN(sOdoNum) && !isNaN(eOdoNum) && eOdoNum >= sOdoNum;
+    const odoDiff = hasValidOdo ? Number((eOdoNum - sOdoNum).toFixed(1)) : null;
+
+    if (!trip.invoiced_at && odoDiff != null) {
+      setDistanceSource("odometer");
+      setKm(String(odoDiff));
+      setMapKm(Number(trip.distance_km) !== odoDiff ? Number(trip.distance_km) : null);
+    } else if (odoDiff != null && Number(trip.distance_km) === odoDiff) {
+      setDistanceSource("odometer");
+      setMapKm(null);
+    } else {
+      setDistanceSource("map");
+      setMapKm(Number(trip.distance_km));
+    }
     const resolvedAdvance = trip.advance_amount != null && Number(trip.advance_amount) > 0
       ? String(trip.advance_amount)
       : fallbackAdvance;
@@ -133,7 +173,7 @@ function InvoicePage() {
       }
     });
     setAdmin(m);
-  }, [trip?.id, trip?.status]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [trip?.id, trip?.status, q.data?.settings?.updated_at]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (q.isError) {
     return (
@@ -156,9 +196,10 @@ function InvoicePage() {
   const invoiced = !!trip.invoiced_at;
   const locked = trip.status === "paid" || trip.status === "closed";
   const selectedCab = q.data?.cabs.find((cab) => cab.id === cabType);
-  const cabCharge = trip.invoiced_at
+  const cabChanged = cabType !== (trip.cab_type ?? "");
+  const cabCharge = (trip.invoiced_at && !cabChanged)
     ? Number(trip.cab_charge)
-    : selectedCab ? Number(selectedCab.cost) : cabType === trip.cab_type ? Number(trip.cab_charge) : 0;
+    : selectedCab ? Number(selectedCab.cost) : 0;
   const calc = calcTotal({ distance_km: Number(km), rate_per_km: Number(rate), up_down: upDown, minimum_km: Number(minimumKm), minimum_fare: Number(minimumFare), driver_bata: Number(bata), driver_bata_included: trip.driver_bata_included, admin_charges: adminCharges, extra_charges: cleanExtras, cab_charge: cabCharge, advance_amount: Number(advance) || 0 });
   const selectedCabDetails = selectedCab
     ? `${selectedCab.name}${selectedCab.model ? ` · ${selectedCab.model}` : ""} · ${selectedCab.seats} seater · ${selectedCab.ac ? "AC" : "Non-AC"}${selectedCab.features.trim() ? ` · ${selectedCab.features.trim()}` : ""}`
@@ -194,12 +235,41 @@ function InvoicePage() {
     setCalculatingRoute(true);
     try {
       const route = await roadRoute({ lat: fromPlace.lat, lng: fromPlace.lng }, { lat: toPlace.lat, lng: toPlace.lng });
+      setMapKm(route.km);
+      setDistanceSource("map");
       setKm(String(route.km));
-      toast.success(`Route recalculated: ${route.km} km`);
+      toast.success(`Map route calculated: ${route.km} km`);
     } catch {
       toast.error("Could not calculate road route automatically. You can edit the distance manually.");
     } finally {
       setCalculatingRoute(false);
+    }
+  }
+
+  const parsedStartOdo = Number(startOdo);
+  const parsedEndOdo = Number(endOdo);
+  const hasValidOdometer = startOdo.trim() !== "" && endOdo.trim() !== "" && !isNaN(parsedStartOdo) && !isNaN(parsedEndOdo) && parsedEndOdo >= parsedStartOdo;
+  const odoDistanceKm = hasValidOdometer ? Number((parsedEndOdo - parsedStartOdo).toFixed(1)) : null;
+
+  async function switchDistanceSource(source: "odometer" | "map") {
+    if (source === "odometer") {
+      if (odoDistanceKm == null) {
+        toast.error("Enter valid Start & End odometer readings in Edit Info first");
+        return;
+      }
+      setDistanceSource("odometer");
+      setKm(String(odoDistanceKm));
+      toast.success(`Switched to Odometer reading: ${odoDistanceKm} km`);
+      return;
+    }
+    setDistanceSource("map");
+    if (mapKm != null && mapKm > 0) {
+      setKm(String(mapKm));
+      toast.success(`Switched to Map distance: ${mapKm} km`);
+    } else if (fromPlace && toPlace && fromPlace.lat && toPlace.lat) {
+      await recalculateDistance();
+    } else {
+      toast.info("Switched to Map / Manual KM");
     }
   }
 
@@ -219,7 +289,8 @@ function InvoicePage() {
       start_lng: fromPlace && fromPlace.lng !== 0 ? fromPlace.lng : trip.start_lng,
       end_lat: toPlace && toPlace.lat !== 0 ? toPlace.lat : trip.end_lat,
       end_lng: toPlace && toPlace.lng !== 0 ? toPlace.lng : trip.end_lng,
-      distance_km: Number(km), rate_per_km: Number(rate), driver_bata: Number(bata), driver_bata_included: trip.driver_bata_included, up_down: upDown,
+      distance_km: Number(km), rate_per_km: Number(rate), minimum_km: Number(minimumKm), minimum_fare: Number(minimumFare), driver_bata: Number(bata), driver_bata_included: trip.driver_bata_included, up_down: upDown,
+      trip_type: tripType || trip.trip_type,
       advance_amount: Number(advance) || 0,
       km_charge: calc.kmCharge, admin_charges: adminCharges, extra_charges: cleanExtras,
       cab_charge: cabCharge, total_amount: calc.total, payment_link: link, cab_type: cabType || null, cab_details: selectedCabDetails || null,
@@ -242,7 +313,8 @@ function InvoicePage() {
       start_lng: fromPlace && fromPlace.lng !== 0 ? fromPlace.lng : trip.start_lng,
       end_lat: toPlace && toPlace.lat !== 0 ? toPlace.lat : trip.end_lat,
       end_lng: toPlace && toPlace.lng !== 0 ? toPlace.lng : trip.end_lng,
-      distance_km: Number(km), up_down: upDown,
+      distance_km: Number(km), rate_per_km: Number(rate), minimum_km: Number(minimumKm), minimum_fare: Number(minimumFare), up_down: upDown,
+      trip_type: tripType || trip.trip_type,
       advance_amount: Number(advance) || 0,
       km_charge: calc.kmCharge, admin_charges: adminCharges, extra_charges: cleanExtras,
       cab_charge: cabCharge, total_amount: calc.total, payment_link: link, cab_type: cabType || null, cab_details: selectedCabDetails || null,
@@ -381,6 +453,80 @@ function InvoicePage() {
             </Card>
           ) : (
             <>
+              {/* Admin-Only Odometer Photo Verification Card */}
+              {me?.isAdmin && (trip.start_odometer_photo || trip.end_odometer_photo || trip.odometer_verified) && (
+                <Card className="border-primary/40 bg-primary/5 shadow-sm">
+                  <CardContent className="p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-sm font-bold text-primary">
+                        <Camera className="h-4 w-4" />
+                        <span>Admin Odometer Verification</span>
+                      </div>
+                      {trip.odometer_verified ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-success/15 px-2.5 py-0.5 text-xs font-semibold text-success">
+                          <ShieldCheck className="h-3.5 w-3.5" /> Verified (Photos Deleted)
+                        </span>
+                      ) : (
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={busy}
+                          className="h-8 text-xs gap-1.5"
+                          onClick={() =>
+                            save(
+                              {
+                                odometer_verified: true,
+                                odometer_verified_at: new Date().toISOString(),
+                                start_odometer_photo: null,
+                                end_odometer_photo: null,
+                              },
+                              "Odometer verified & photos deleted to save space"
+                            )
+                          }
+                        >
+                          <ShieldCheck className="h-3.5 w-3.5" /> Tick Verified &amp; Delete Photos
+                        </Button>
+                      )}
+                    </div>
+
+                    {!trip.odometer_verified && (
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <div className="rounded-md border bg-card p-2 space-y-1.5">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-semibold">Start Odometer</span>
+                            <span className="font-mono font-bold text-primary">
+                              {trip.start_odometer != null ? `${trip.start_odometer} km` : "—"}
+                            </span>
+                          </div>
+                          {trip.start_odometer_photo ? (
+                            <img src={trip.start_odometer_photo} alt="Start odometer" className="w-full max-h-48 object-contain rounded border" />
+                          ) : (
+                            <div className="h-24 flex items-center justify-center rounded border border-dashed text-[11px] text-muted-foreground">
+                              No start photo
+                            </div>
+                          )}
+                        </div>
+                        <div className="rounded-md border bg-card p-2 space-y-1.5">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-semibold">End Odometer</span>
+                            <span className="font-mono font-bold text-primary">
+                              {trip.end_odometer != null ? `${trip.end_odometer} km` : "—"}
+                            </span>
+                          </div>
+                          {trip.end_odometer_photo ? (
+                            <img src={trip.end_odometer_photo} alt="End odometer" className="w-full max-h-48 object-contain rounded border" />
+                          ) : (
+                            <div className="h-24 flex items-center justify-center rounded border border-dashed text-[11px] text-muted-foreground">
+                              No end photo
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+              )}
+
               {/* Clean Trip Summary Card (No Clutter!) */}
               <Card className="border-primary/30 shadow-sm">
                 <CardContent className="p-4 space-y-3">
@@ -464,15 +610,40 @@ function InvoicePage() {
                         </div>
                         <div>
                           <Label htmlFor="invoice-cab-type" className="text-xs">Car Type</Label>
-                          <Select value={cabType || "none"} onValueChange={(value) => setCabType(value === "none" ? "" : value)}>
+                          <Select
+                            value={cabType || "none"}
+                            onValueChange={(value) => {
+                              const nextCabId = value === "none" ? "" : value;
+                              setCabType(nextCabId);
+                              const allTypes = parseTripTypes(q.data?.settings?.trip_type_configs);
+                              const activeTripName = tripType || trip.trip_type || "";
+                              const matchedType = allTypes.find((t) => t.name.toLowerCase() === activeTripName.toLowerCase()) || allTypes[0];
+                              if (matchedType) {
+                                const effective = getEffectiveTripRates(matchedType, nextCabId || null);
+                                setRate(String(effective.rate_per_km));
+                                setMinimumKm(String(effective.minimum_km));
+                                setMinimumFare(String(effective.minimum_fare));
+                                const cabName = q.data?.cabs.find((c) => c.id === nextCabId)?.name;
+                                toast.info(
+                                  `Updated to ${inr(effective.rate_per_km)}/km${effective.minimum_km > 0 ? ` · Min ${effective.minimum_km}km (${inr(effective.minimum_fare)})` : ""}${cabName ? ` for ${cabName}` : ""}`
+                                );
+                              }
+                            }}
+                          >
                             <SelectTrigger id="invoice-cab-type" className="mt-1 bg-background"><SelectValue placeholder="Choose car type" /></SelectTrigger>
                             <SelectContent>
                               <SelectItem value="none">No specific car type</SelectItem>
-                              {q.data?.cabs.map((cab) => (
-                                <SelectItem key={cab.id} value={cab.id}>
-                                  {cab.name}{cab.model ? ` · ${cab.model}` : ""} · {cab.seats} seats {Number(cab.cost) > 0 ? `· ${inr(Number(cab.cost))}` : ""}
-                                </SelectItem>
-                              ))}
+                              {q.data?.cabs.map((cab) => {
+                                const allTypes = parseTripTypes(q.data?.settings?.trip_type_configs);
+                                const activeTripName = tripType || trip.trip_type || "";
+                                const matchedType = allTypes.find((t) => t.name.toLowerCase() === activeTripName.toLowerCase()) || allTypes[0];
+                                const cabRate = matchedType ? getEffectiveTripRates(matchedType, cab.id).rate_per_km : Number(rate);
+                                return (
+                                  <SelectItem key={cab.id} value={cab.id}>
+                                    {cab.name}{cab.model ? ` · ${cab.model}` : ""} · {cab.seats} seats · {inr(cabRate)}/km {Number(cab.cost) > 0 ? `· +${inr(Number(cab.cost))}` : ""}
+                                  </SelectItem>
+                                );
+                              })}
                             </SelectContent>
                           </Select>
                         </div>
@@ -556,8 +727,50 @@ function InvoicePage() {
                 </CardHeader>
                 <CardContent className="space-y-4">
                   <fieldset disabled={locked || busy} className="space-y-4">
-                    {/* Distance + Rate + Bata */}
+                    {/* Distance Source Switcher + Distance + Rate + Bata */}
                     <div className="rounded-lg border bg-muted/20 p-3.5 space-y-3">
+                      <div className="space-y-1.5">
+                        <Label className="text-xs font-bold uppercase tracking-wider text-primary block">
+                          Distance Reading Source
+                        </Label>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => switchDistanceSource("odometer")}
+                            disabled={odoDistanceKm == null}
+                            className={`rounded-lg border px-3 py-2 text-left text-xs transition-all ${
+                              distanceSource === "odometer"
+                                ? "border-primary bg-primary/10 font-semibold text-primary ring-2 ring-primary/30"
+                                : "border-border bg-background hover:border-primary/40 text-foreground disabled:opacity-50"
+                            }`}
+                          >
+                            <div className="flex items-center gap-1.5 font-semibold">
+                              <Gauge className="h-3.5 w-3.5" /> Odometer Reading
+                            </div>
+                            <div className="text-[11px] text-muted-foreground font-mono mt-0.5">
+                              {odoDistanceKm != null ? `${startOdo} ➔ ${endOdo} = ${odoDistanceKm} km` : "No odometer recorded"}
+                            </div>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => switchDistanceSource("map")}
+                            className={`rounded-lg border px-3 py-2 text-left text-xs transition-all ${
+                              distanceSource === "map"
+                                ? "border-primary bg-primary/10 font-semibold text-primary ring-2 ring-primary/30"
+                                : "border-border bg-background hover:border-primary/40 text-foreground"
+                            }`}
+                          >
+                            <div className="flex items-center gap-1.5 font-semibold">
+                              <MapPin className="h-3.5 w-3.5" /> Map / GPS KM
+                            </div>
+                            <div className="text-[11px] text-muted-foreground font-mono mt-0.5">
+                              {calculatingRoute ? "Calculating…" : mapKm != null ? `${mapKm} km (road route)` : "Tap to calculate / edit"}
+                            </div>
+                          </button>
+                        </div>
+                      </div>
+
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <div>
                           <Label className="text-xs font-bold">Total Distance (KM)</Label>
@@ -570,8 +783,17 @@ function InvoicePage() {
                           />
                         </div>
                         <div>
-                          <Label className="text-xs text-muted-foreground">Rate / KM</Label>
-                          <Input type="number" className="mt-1 bg-muted/50" value={rate} disabled />
+                          <Label className="text-xs font-bold">
+                            Rate / KM {selectedCab ? `(${selectedCab.name})` : ""}
+                          </Label>
+                          <Input
+                            type="number"
+                            step="0.5"
+                            min="0"
+                            className="mt-1 bg-background font-semibold"
+                            value={rate}
+                            onChange={(e) => setRate(e.target.value)}
+                          />
                         </div>
                         <div>
                           <Label className="text-xs text-muted-foreground">Driver Bata</Label>
@@ -793,7 +1015,41 @@ function InvoicePage() {
             </Card>
           )}
 
-          <InvoiceCard refEl={cardRef} trip={trip} qrImage={qrImage} />
+          <InvoiceCard
+            refEl={cardRef}
+            trip={
+              locked
+                ? trip
+                : {
+                    ...trip,
+                    customer_name: customerName || trip.customer_name,
+                    customer_phone: customerPhone || trip.customer_phone,
+                    vehicle_no: vehicleNo,
+                    cab_type: cabType || null,
+                    cab_details: selectedCabDetails || null,
+                    cab_charge: cabCharge,
+                    trip_type: tripType || trip.trip_type,
+                    start_odometer: startOdo ? Number(startOdo) : trip.start_odometer,
+                    end_odometer: endOdo ? Number(endOdo) : trip.end_odometer,
+                    start_address: fromPlace?.label || trip.start_address,
+                    end_address: toPlace?.label || trip.end_address,
+                    distance_km: Number(km),
+                    rate_per_km: Number(rate),
+                    minimum_km: Number(minimumKm),
+                    minimum_fare: Number(minimumFare),
+                    driver_bata: Number(bata),
+                    up_down: upDown,
+                    admin_charges: adminCharges,
+                    extra_charges: cleanExtras,
+                    advance_amount: Number(advance) || 0,
+                    km_charge: calc.kmCharge,
+                    total_amount: calc.total,
+                    payment_link: link,
+                  }
+            }
+            qrImage={qrImage}
+            showOdometer={distanceSource === "odometer"}
+          />
           <Dialog open={cancelOpen} onOpenChange={setCancelOpen}>
             <DialogContent>
               <DialogHeader>
@@ -818,8 +1074,21 @@ function InvoicePage() {
 
 type TripRow = Tables<"trips">;
 
-function InvoiceCard({ trip, refEl, qrImage }: { trip: TripRow; refEl: React.RefObject<HTMLDivElement | null>; qrImage?: string }) {
+function InvoiceCard({ trip, refEl, qrImage, showOdometer = true }: { trip: TripRow; refEl: React.RefObject<HTMLDivElement | null>; qrImage?: string; showOdometer?: boolean }) {
   const distanceCharge = calcDistanceCharge({ distance_km: Number(trip.distance_km), rate_per_km: Number(trip.rate_per_km), up_down: trip.up_down, minimum_km: Number(trip.minimum_km), minimum_fare: Number(trip.minimum_fare) });
+  const invoiceCalc = calcTotal({
+    distance_km: Number(trip.distance_km),
+    rate_per_km: Number(trip.rate_per_km),
+    up_down: trip.up_down,
+    minimum_km: Number(trip.minimum_km),
+    minimum_fare: Number(trip.minimum_fare),
+    driver_bata: Number(trip.driver_bata),
+    driver_bata_included: trip.driver_bata_included,
+    admin_charges: (trip.admin_charges as Charge[]) ?? [],
+    extra_charges: (trip.extra_charges as Charge[]) ?? [],
+    cab_charge: Number(trip.cab_charge || 0),
+    advance_amount: Number(trip.advance_amount || 0),
+  });
   const distanceLabel = Number(trip.minimum_km) > 0
     ? `Distance charge (first ${trip.minimum_km} km ${inr(Number(trip.minimum_fare))}${distanceCharge.extraKm > 0 ? ` + ${distanceCharge.extraKm} km × ${inr(Number(trip.rate_per_km))}/km` : ""})`
     : `KM charge (${trip.distance_km} km${trip.up_down ? " × 2" : ""} × ₹${trip.rate_per_km})`;
@@ -880,10 +1149,15 @@ function InvoiceCard({ trip, refEl, qrImage }: { trip: TripRow; refEl: React.Ref
             <div>Duration: {fmtDur(trip.duration_min)}</div><div>Billed: {trip.distance_km} km</div>
             <div>Guests: {trip.guests}</div><div>{trip.up_down ? "Up & down trip" : "One way"}</div>
           </div>
-          {trip.start_odometer != null && trip.end_odometer != null && (
+          {showOdometer && trip.start_odometer != null && trip.end_odometer != null ? (
             <div className="mt-2 rounded bg-background/90 p-2 text-xs font-mono border flex items-center justify-between">
               <span>🚗 <b>Odometer:</b> {trip.start_odometer} ➔ {trip.end_odometer} km ({(Number(trip.end_odometer) - Number(trip.start_odometer)).toFixed(1)} km)</span>
-              <span className="font-sans text-[11px] text-muted-foreground">Consolidated Reading</span>
+              <span className="font-sans text-[11px] text-muted-foreground">Billed via Odometer</span>
+            </div>
+          ) : (
+            <div className="mt-2 rounded bg-background/90 p-2 text-xs border flex items-center justify-between">
+              <span>📍 <b>Distance:</b> {trip.distance_km} km</span>
+              <span className="text-[11px] text-muted-foreground">Billed via Map / GPS KM</span>
             </div>
           )}
         </div>
@@ -894,7 +1168,7 @@ function InvoiceCard({ trip, refEl, qrImage }: { trip: TripRow; refEl: React.Ref
               <>
                 <tr className="border-b font-medium text-muted-foreground">
                   <td className="py-1.5">Gross Total</td>
-                  <td className="py-1.5 text-right font-medium">{inr(Number(trip.total_amount) + Number(trip.advance_amount))}</td>
+                  <td className="py-1.5 text-right font-medium">{inr(invoiceCalc.grossTotal)}</td>
                 </tr>
                 <tr className="border-b font-semibold text-emerald-600 dark:text-emerald-400">
                   <td className="py-1.5">Advance Paid (Deducted)</td>

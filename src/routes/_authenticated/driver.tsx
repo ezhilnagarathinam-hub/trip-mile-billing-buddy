@@ -2,7 +2,7 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { Play, Square, Receipt, Clock, Users, MapPin, Car, User, Gauge, Compass, CreditCard, Route as RouteIcon, Search, FileText, Phone, Hash, ShieldCheck, HelpCircle, ArrowRight, Calendar, List, Layers, Wallet, Banknote } from "lucide-react";
+import { Play, Square, Receipt, Clock, Users, MapPin, Car, User, Gauge, Compass, CreditCard, Route as RouteIcon, Search, FileText, Phone, Hash, ShieldCheck, HelpCircle, ArrowRight, Calendar, List, Layers, Wallet, Banknote, Camera, Trash2 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import type { Tables } from "@/integrations/supabase/types";
 import { useMe } from "@/hooks/use-auth";
@@ -17,7 +17,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { getPosition, reverseGeocode, roadRoute } from "@/lib/geo";
 import { fmtDT, fmtDur, inr, statusStyle, groupTripsByDay } from "@/lib/format";
-import { DEFAULT_TRIP_TYPES, parseTripTypes } from "@/lib/trip-types";
+import { DEFAULT_TRIP_TYPES, parseTripTypes, getEffectiveTripRates, compressImage } from "@/lib/trip-types";
 
 export const Route = createFileRoute("/_authenticated/driver")({
   head: () => ({ meta: [
@@ -566,7 +566,8 @@ function NewTrip({ driverId, driverName, onDone }: { driverId: string; driverNam
   const [advanceAmount, setAdvanceAmount] = useState("");
   const [from, setFrom] = useState<Place>(null);
   const [busy, setBusy] = useState(false);
-  const [cabId, setCabId] = useState<string>("none");
+  const [cabId, setCabId] = useState<string>("");
+  const [startOdoPhoto, setStartOdoPhoto] = useState<string>("");
 
   const settingsQuery = useQuery({
     queryKey: ["settings"],
@@ -582,9 +583,18 @@ function NewTrip({ driverId, driverName, onDone }: { driverId: string; driverNam
   const [selectedTypeId, setSelectedTypeId] = useState<string>("");
   const activeType = (selectedTypeId ? tripTypes.find((t) => t.id === selectedTypeId) : null) || tripTypes[0] || DEFAULT_TRIP_TYPES[0]!;
   const selectedCab = cabsQuery.data?.find((c) => c.id === cabId);
+  const effectiveRates = getEffectiveTripRates(activeType, cabId || null);
 
   async function start(e: React.FormEvent) {
     e.preventDefault();
+    if (!selectedCab) {
+      toast.error(
+        cabsQuery.data && cabsQuery.data.length > 0
+          ? "Please select a Car Type before starting the trip"
+          : "No active Car Types available. Contact admin to add a Car Type."
+      );
+      return;
+    }
     if (!/^\d{10}$/.test(f.phone.replace(/\D/g, "").slice(-10))) { toast.error("Enter a valid 10-digit phone"); return; }
     if (hasAdvance && (!advanceAmount || Number(advanceAmount) <= 0)) {
       toast.error("Please enter a valid advance payment amount (greater than 0)");
@@ -621,17 +631,19 @@ function NewTrip({ driverId, driverName, onDone }: { driverId: string; driverNam
       cab_details: selectedCabDetails,
       cab_charge: selectedCab ? Number(selectedCab.cost || 0) : 0,
       start_odometer: f.start_odometer ? Number(f.start_odometer) : null,
+      start_odometer_photo: startOdoPhoto || null,
+      odometer_verified: false,
       advance_amount: parsedAdvance,
       start_time: new Date().toISOString(),
       start_lat: p.lat,
       start_lng: p.lng,
       start_address: p.label,
       trip_type: activeType.name,
-      rate_per_km: activeType.rate_per_km,
+      rate_per_km: effectiveRates.rate_per_km,
       up_down: activeType.up_down,
-      minimum_km: activeType.minimum_km,
-      minimum_fare: activeType.minimum_fare,
-      driver_bata: activeType.driver_bata_enabled ? activeType.driver_bata_value : 0,
+      minimum_km: effectiveRates.minimum_km,
+      minimum_fare: effectiveRates.minimum_fare,
+      driver_bata: activeType.driver_bata_enabled ? effectiveRates.driver_bata_value : 0,
       driver_bata_included: activeType.driver_bata_included,
       payment_link: s?.default_payment_link ?? "",
     };
@@ -641,6 +653,8 @@ function NewTrip({ driverId, driverName, onDone }: { driverId: string; driverNam
     if (error && (error.message.includes("odometer") || error.message.includes("advance_amount") || error.message.includes("schema cache"))) {
       // Fallback if odometer or advance_amount column is not yet applied in remote database
       delete payload["start_odometer"];
+      delete payload["start_odometer_photo"];
+      delete payload["odometer_verified"];
       delete payload["advance_amount"];
       insertRes = await supabase.from("trips").insert(payload as any).select("id").single();
       error = insertRes.error;
@@ -669,32 +683,95 @@ function NewTrip({ driverId, driverName, onDone }: { driverId: string; driverNam
       <CardHeader><CardTitle className="text-3xl font-normal">New trip</CardTitle></CardHeader>
       <CardContent>
         <form onSubmit={start} className="space-y-4">
-          {/* 1. Trip Type Selector */}
-          <div className="rounded-lg border bg-muted/15 p-3.5 space-y-2">
-            <Label className="text-xs font-bold uppercase tracking-wider text-primary">1. Select Trip Type</Label>
+          {/* 1. Car Type & Trip Type Selector */}
+          <div className="rounded-lg border bg-muted/15 p-3.5 space-y-3">
+            <Label className="text-xs font-bold uppercase tracking-wider text-primary block">1. Select Car Type &amp; Trip Type</Label>
+
+            <div>
+              <Label className="flex items-center gap-1.5 text-xs font-semibold mb-1">
+                <Car className="h-3.5 w-3.5 text-primary" /> Car Type <span className="text-destructive">*</span>
+              </Label>
+              <Select value={cabId} onValueChange={setCabId} required>
+                <SelectTrigger className={`bg-background ${!cabId ? "border-destructive/50" : ""}`}>
+                  <SelectValue placeholder="Select car type (required)" />
+                </SelectTrigger>
+                <SelectContent>
+                  {cabsQuery.data?.map((cab) => {
+                    const cabRates = getEffectiveTripRates(activeType, cab.id);
+                    return (
+                      <SelectItem key={cab.id} value={cab.id}>
+                        {cab.name}{cab.model ? ` · ${cab.model}` : ""} · {cab.seats} seats · {cab.ac ? "AC" : "Non-AC"} · {inr(cabRates.rate_per_km)}/km
+                        {cabRates.minimum_km > 0 ? ` · Min ${cabRates.minimum_km}km/${inr(cabRates.minimum_fare)}` : ""}
+                        {Number(cab.cost) > 0 ? ` · +${inr(Number(cab.cost))}` : ""}
+                      </SelectItem>
+                    );
+                  })}
+                </SelectContent>
+              </Select>
+              {!cabId && (
+                <p className="mt-1 text-[11px] text-destructive">Car type is required to start a trip.</p>
+              )}
+            </div>
+
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              {tripTypes.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setSelectedTypeId(t.id)}
-                  className={`rounded-lg border p-2.5 text-left transition-all ${
-                    activeType.id === t.id
-                      ? "border-primary bg-primary/10 font-semibold text-primary ring-2 ring-primary/40 shadow-sm"
-                      : "border-muted bg-card hover:border-primary/40 text-foreground"
-                  }`}
-                >
-                  <div className="text-sm font-semibold truncate">{t.name}</div>
-                  <div className="text-xs text-muted-foreground mt-0.5">{inr(t.rate_per_km)}/km</div>
-                </button>
-              ))}
+              {tripTypes.map((t) => {
+                const cardRates = selectedCab ? getEffectiveTripRates(t, selectedCab.id) : null;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setSelectedTypeId(t.id)}
+                    className={`rounded-lg border p-2.5 text-left transition-all ${
+                      activeType.id === t.id
+                        ? "border-primary bg-primary/10 font-semibold text-primary ring-2 ring-primary/40 shadow-sm"
+                        : "border-muted bg-card hover:border-primary/40 text-foreground"
+                    }`}
+                  >
+                    <div className="text-sm font-semibold truncate">{t.name}</div>
+                    {cardRates ? (
+                      <>
+                        <div className="text-xs text-muted-foreground mt-0.5 font-mono">
+                          {inr(cardRates.rate_per_km)}/km
+                        </div>
+                        {cardRates.minimum_km > 0 && (
+                          <div className="text-[11px] text-muted-foreground font-mono">
+                            Min {cardRates.minimum_km}km = {inr(cardRates.minimum_fare)}
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div className="text-[11px] text-muted-foreground mt-0.5">
+                        {t.up_down ? "Up & down (2×)" : "One-way"}
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
             </div>
-            <div className="rounded-md bg-muted/50 p-2.5 text-xs text-muted-foreground flex flex-wrap gap-x-4 gap-y-1">
-              <span><b>Rate:</b> {inr(activeType.rate_per_km)}/km</span>
-              <span><b>Type:</b> {activeType.up_down ? "Up & down (2×)" : "One-way"}</span>
-              {activeType.minimum_km > 0 && <span><b>Min fare:</b> {activeType.minimum_km} km ({inr(activeType.minimum_fare)})</span>}
-              <span><b>Bata:</b> {activeType.driver_bata_enabled ? `${inr(activeType.driver_bata_value)} (${activeType.driver_bata_included ? "Separate" : "Included in KM"})` : "None"}</span>
-            </div>
+
+            {selectedCab ? (
+              <div className="rounded-md bg-muted/50 p-2.5 text-xs text-muted-foreground flex flex-wrap gap-x-4 gap-y-1 border border-border/50">
+                <span className="text-primary font-semibold">
+                  <b>Car:</b> {selectedCab.name}{selectedCab.model ? ` (${selectedCab.model})` : ""}
+                </span>
+                <span><b>Rate:</b> {inr(effectiveRates.rate_per_km)}/km</span>
+                <span><b>Type:</b> {activeType.up_down ? "Up & down (2×)" : "One-way"}</span>
+                <span>
+                  <b>Min fare:</b>{" "}
+                  {effectiveRates.minimum_km > 0
+                    ? `${effectiveRates.minimum_km} km for ${inr(effectiveRates.minimum_fare)}`
+                    : "None (pure km)"}
+                </span>
+                <span><b>Bata:</b> {activeType.driver_bata_enabled ? `${inr(effectiveRates.driver_bata_value)} (${activeType.driver_bata_included ? "Separate" : "Included in KM"})` : "None"}</span>
+                {Number(selectedCab.cost) > 0 && (
+                  <span><b>Fixed cab price:</b> {inr(Number(selectedCab.cost))}</span>
+                )}
+              </div>
+            ) : (
+              <div className="rounded-md bg-muted/40 p-2.5 text-xs text-muted-foreground border border-border/50">
+                Select a Car Type above to view car-specific rate/km and minimum fare.
+              </div>
+            )}
           </div>
 
           {/* 2. Customer Details */}
@@ -708,37 +785,14 @@ function NewTrip({ driverId, driverName, onDone }: { driverId: string; driverNam
             </div>
           </div>
 
-          {/* 3. Vehicle & Car Details Section */}
+          {/* 3. Vehicle Number & Start Odometer */}
           <div className="grid sm:grid-cols-2 gap-3 rounded-lg border bg-muted/15 p-3.5">
             <div className="sm:col-span-2">
-              <Label className="text-xs font-bold uppercase tracking-wider text-primary">3. Vehicle &amp; Start Odometer</Label>
-            </div>
-            <div>
-              <Label className="flex items-center gap-1.5 font-medium">
-                <Car className="h-4 w-4 text-primary" /> Car Type (from Admin Catalog)
-              </Label>
-              <Select value={cabId} onValueChange={setCabId}>
-                <SelectTrigger className="mt-1 bg-background">
-                  <SelectValue placeholder="Choose car type (optional)" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">No specific car type</SelectItem>
-                  {cabsQuery.data?.map((cab) => (
-                    <SelectItem key={cab.id} value={cab.id}>
-                      {cab.name}{cab.model ? ` · ${cab.model}` : ""} · {cab.seats} seats · {cab.ac ? "AC" : "Non-AC"} {Number(cab.cost) > 0 ? `· ${inr(Number(cab.cost))}` : ""}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              {selectedCab && (
-                <p className="mt-1 text-xs text-primary font-medium">
-                  ✓ {selectedCab.name} {selectedCab.model} · {selectedCab.seats} seater · {selectedCab.ac ? "AC" : "Non-AC"} {Number(selectedCab.cost) > 0 ? `· Fixed price: ${inr(Number(selectedCab.cost))}` : ""}
-                </p>
-              )}
+              <Label className="text-xs font-bold uppercase tracking-wider text-primary">3. Vehicle Number &amp; Start Odometer</Label>
             </div>
 
             <div>
-              <Label htmlFor="vehicle-no-input">Vehicle Number (Optional or enter both)</Label>
+              <Label htmlFor="vehicle-no-input">Vehicle Number (Optional)</Label>
               <Input
                 id="vehicle-no-input"
                 className="mt-1 bg-background"
@@ -747,13 +801,13 @@ function NewTrip({ driverId, driverName, onDone }: { driverId: string; driverNam
                 onChange={set("vehicle")}
               />
               <p className="mt-1 text-[11px] text-muted-foreground">
-                Enter vehicle plate number, or select a car type, or both.
+                Enter vehicle plate number (optional).
               </p>
             </div>
 
-            <div className="sm:col-span-2">
+            <div>
               <Label htmlFor="start-odometer-input" className="flex items-center gap-1.5 font-medium">
-                <Gauge className="h-4 w-4 text-primary" /> Start Odometer KM (Optional — Car Dashboard Reading)
+                <Gauge className="h-4 w-4 text-primary" /> Start Odometer KM (Optional)
               </Label>
               <Input
                 id="start-odometer-input"
@@ -765,8 +819,56 @@ function NewTrip({ driverId, driverName, onDone }: { driverId: string; driverNam
                 onChange={set("start_odometer")}
               />
               <p className="mt-1 text-[11px] text-muted-foreground">
-                Enter current car odometer reading for 100% accurate wheel distance tracking alongside GPS.
+                Current car odometer reading for accurate wheel distance tracking.
               </p>
+            </div>
+
+            <div className="sm:col-span-2 space-y-2 border-t pt-2.5">
+              <Label className="flex items-center gap-1.5 text-xs font-semibold">
+                <Camera className="h-3.5 w-3.5 text-primary" /> Start Odometer Photo (For Admin Verification)
+              </Label>
+              <div className="flex flex-wrap items-center gap-3">
+                <label
+                  htmlFor="start-odo-photo-input"
+                  className="inline-flex items-center gap-1.5 cursor-pointer rounded-md border border-primary/40 bg-background px-3 py-2 text-xs font-semibold text-primary hover:bg-primary/10 transition-colors"
+                >
+                  <Camera className="h-4 w-4" />
+                  {startOdoPhoto ? "Retake Start Photo" : "Take / Upload Start Odometer Photo"}
+                </label>
+                <input
+                  id="start-odo-photo-input"
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    try {
+                      const compressed = await compressImage(file, 720, "image/jpeg", 0.72);
+                      setStartOdoPhoto(compressed);
+                      toast.success("Start odometer photo attached");
+                    } catch {
+                      toast.error("Could not process odometer photo");
+                    }
+                  }}
+                />
+                {startOdoPhoto && (
+                  <div className="flex items-center gap-2 rounded-md border bg-card p-1.5">
+                    <img src={startOdoPhoto} alt="Start odometer" className="h-12 w-16 object-cover rounded" />
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7 text-destructive"
+                      onClick={() => setStartOdoPhoto("")}
+                      title="Remove photo"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 
@@ -859,6 +961,7 @@ function OngoingTrip({ trip, onDone }: { trip: Tables<"trips">; onDone: () => vo
 
   const [startOdo, setStartOdo] = useState<string>(savedStartOdo);
   const [endOdo, setEndOdo] = useState<string>(trip.end_odometer != null ? String(trip.end_odometer) : "");
+  const [endOdoPhoto, setEndOdoPhoto] = useState<string>("");
   const [editingStartOdo, setEditingStartOdo] = useState<boolean>(!savedStartOdo);
 
   const parsedStartOdo = startOdo.trim() !== "" ? Number(startOdo) : NaN;
@@ -866,6 +969,38 @@ function OngoingTrip({ trip, onDone }: { trip: Tables<"trips">; onDone: () => vo
   const hasValidOdoDiff = !isNaN(parsedStartOdo) && !isNaN(parsedEndOdo) && parsedEndOdo >= parsedStartOdo;
   const odoKm = hasValidOdoDiff ? Number((parsedEndOdo - parsedStartOdo).toFixed(1)) : null;
   const odoInvalid = !isNaN(parsedStartOdo) && !isNaN(parsedEndOdo) && parsedEndOdo < parsedStartOdo;
+
+  // Periodically share latest GPS location while trip is ongoing so admin can monitor
+  useEffect(() => {
+    if (trip.status !== "ongoing") return;
+    let cancelled = false;
+    async function pingLiveLocation() {
+      try {
+        const g = await getPosition();
+        if (cancelled) return;
+        let label = `${g.lat.toFixed(5)}, ${g.lng.toFixed(5)}`;
+        try {
+          label = await reverseGeocode(g);
+        } catch {
+          // Keep coordinate fallback if reverse geocode fails
+        }
+        if (cancelled) return;
+        await supabase
+          .from("trips")
+          .update({ end_lat: g.lat, end_lng: g.lng, end_address: label })
+          .eq("id", trip.id)
+          .eq("status", "ongoing");
+      } catch {
+        // Ignore silent GPS permission/timeout errors
+      }
+    }
+    pingLiveLocation();
+    const timer = setInterval(pingLiveLocation, 30000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [trip.id, trip.status]);
 
   // Automatically calculate road route when drop location is selected (used if odometer is not provided)
   useEffect(() => {
@@ -944,6 +1079,7 @@ function OngoingTrip({ trip, onDone }: { trip: Tables<"trips">; onDone: () => vo
       end_address: p.label,
       start_odometer: finalStartOdo,
       end_odometer: finalEndOdo,
+      ...(endOdoPhoto ? { end_odometer_photo: endOdoPhoto } : {}),
       distance_km: finalKm,
       duration_min: dur,
       status: "completed",
@@ -953,6 +1089,7 @@ function OngoingTrip({ trip, onDone }: { trip: Tables<"trips">; onDone: () => vo
       // Fallback if odometer columns are not yet in remote DB
       delete updatePayload["start_odometer"];
       delete updatePayload["end_odometer"];
+      delete updatePayload["end_odometer_photo"];
       const res = await supabase.from("trips").update(updatePayload as any).eq("id", trip.id);
       error = res.error;
       if (!error) {
@@ -1073,6 +1210,54 @@ function OngoingTrip({ trip, onDone }: { trip: Tables<"trips">; onDone: () => vo
                   value={endOdo}
                   onChange={(e) => handleOdoChange(startOdo, e.target.value)}
                 />
+              </div>
+            </div>
+
+            <div className="space-y-2 border-t border-primary/20 pt-2">
+              <Label className="flex items-center gap-1.5 text-[11px] text-ink-foreground font-semibold">
+                <Camera className="h-3.5 w-3.5 text-primary" /> End Odometer Photo (For Admin Verification)
+              </Label>
+              <div className="flex flex-wrap items-center gap-3">
+                <label
+                  htmlFor="end-odo-photo-input"
+                  className="inline-flex items-center gap-1.5 cursor-pointer rounded-md border border-primary/40 bg-card px-3 py-1.5 text-xs font-semibold text-primary hover:bg-primary/10 transition-colors"
+                >
+                  <Camera className="h-4 w-4" />
+                  {endOdoPhoto ? "Retake End Photo" : "Take / Upload End Odometer Photo"}
+                </label>
+                <input
+                  id="end-odo-photo-input"
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    try {
+                      const compressed = await compressImage(file, 720, "image/jpeg", 0.72);
+                      setEndOdoPhoto(compressed);
+                      toast.success("End odometer photo attached");
+                    } catch {
+                      toast.error("Could not process odometer photo");
+                    }
+                  }}
+                />
+                {endOdoPhoto && (
+                  <div className="flex items-center gap-2 rounded-md border border-primary/30 bg-card p-1">
+                    <img src={endOdoPhoto} alt="End odometer" className="h-10 w-14 object-cover rounded" />
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7 text-destructive"
+                      onClick={() => setEndOdoPhoto("")}
+                      title="Remove photo"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                )}
               </div>
             </div>
 

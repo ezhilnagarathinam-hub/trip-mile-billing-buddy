@@ -5,10 +5,18 @@ export interface TripChargeItem {
   active: boolean;
 }
 
+export interface CarTypeRate {
+  rate_per_km?: number;
+  minimum_km?: number;
+  minimum_fare?: number;
+  driver_bata_value?: number;
+}
+
 export interface TripTypeConfig {
   id: string;
   name: string;
   rate_per_km: number;
+  car_rates?: Record<string, CarTypeRate>;
   minimum_km: number;
   minimum_fare: number;
   up_down: boolean;
@@ -112,10 +120,42 @@ export function parseTripTypes(raw: unknown): TripTypeConfig[] {
       charges = getDefaultChargesForType(typeName);
     }
 
+    let carRates: Record<string, CarTypeRate> | undefined;
+    if (typeof o["car_rates"] === "object" && o["car_rates"] !== null && !Array.isArray(o["car_rates"])) {
+      const parsed: Record<string, CarTypeRate> = {};
+      for (const [cabId, val] of Object.entries(o["car_rates"] as Record<string, unknown>)) {
+        if (typeof val === "object" && val !== null) {
+          const v = val as Record<string, unknown>;
+          const entry: CarTypeRate = {};
+          if (v["rate_per_km"] != null && !isNaN(Number(v["rate_per_km"])) && Number(v["rate_per_km"]) > 0) {
+            entry.rate_per_km = Number(v["rate_per_km"]);
+          }
+          if (v["minimum_km"] != null && !isNaN(Number(v["minimum_km"])) && Number(v["minimum_km"]) >= 0) {
+            entry.minimum_km = Number(v["minimum_km"]);
+          }
+          if (v["minimum_fare"] != null && !isNaN(Number(v["minimum_fare"])) && Number(v["minimum_fare"]) >= 0) {
+            entry.minimum_fare = Number(v["minimum_fare"]);
+          }
+          if (v["driver_bata_value"] != null && !isNaN(Number(v["driver_bata_value"])) && Number(v["driver_bata_value"]) >= 0) {
+            entry.driver_bata_value = Number(v["driver_bata_value"]);
+          }
+          if (Object.keys(entry).length > 0) {
+            parsed[cabId] = entry;
+          }
+        } else if (typeof val === "number" && val > 0) {
+          parsed[cabId] = { rate_per_km: val };
+        }
+      }
+      if (Object.keys(parsed).length > 0) {
+        carRates = parsed;
+      }
+    }
+
     return {
       id: String(o["id"] || `type_${index}_${Date.now()}`),
       name: typeName,
       rate_per_km: Number(o["rate_per_km"] ?? 14),
+      ...(carRates ? { car_rates: carRates } : {}),
       minimum_km: Number(o["minimum_km"] ?? 0),
       minimum_fare: Number(o["minimum_fare"] ?? 0),
       up_down: Boolean(o["up_down"] ?? false),
@@ -126,6 +166,48 @@ export function parseTripTypes(raw: unknown): TripTypeConfig[] {
       additional_charges: charges,
     };
   });
+}
+
+export function getEffectiveTripRates(
+  tripType: TripTypeConfig,
+  cabTypeId?: string | null
+): {
+  rate_per_km: number;
+  minimum_km: number;
+  minimum_fare: number;
+  driver_bata_value: number;
+  isCarRateApplied: boolean;
+} {
+  const carOverride = cabTypeId && tripType.car_rates ? tripType.car_rates[cabTypeId] : undefined;
+  const hasAnyCarRates = Boolean(tripType.car_rates && Object.keys(tripType.car_rates).length > 0);
+
+  if (cabTypeId && carOverride) {
+    return {
+      rate_per_km: carOverride.rate_per_km != null && !isNaN(carOverride.rate_per_km) ? carOverride.rate_per_km : 0,
+      minimum_km: carOverride.minimum_km != null ? carOverride.minimum_km : 0,
+      minimum_fare: carOverride.minimum_fare != null ? carOverride.minimum_fare : 0,
+      driver_bata_value: carOverride.driver_bata_value != null ? carOverride.driver_bata_value : tripType.driver_bata_value,
+      isCarRateApplied: true,
+    };
+  }
+
+  if (cabTypeId && hasAnyCarRates) {
+    return {
+      rate_per_km: 0,
+      minimum_km: 0,
+      minimum_fare: 0,
+      driver_bata_value: tripType.driver_bata_value,
+      isCarRateApplied: false,
+    };
+  }
+
+  return {
+    rate_per_km: tripType.rate_per_km,
+    minimum_km: tripType.minimum_km,
+    minimum_fare: tripType.minimum_fare,
+    driver_bata_value: tripType.driver_bata_value,
+    isCarRateApplied: false,
+  };
 }
 
 export function getTripTypeCharges(
@@ -174,7 +256,12 @@ export function setStoredQr(dataUrl: string): void {
   }
 }
 
-export function compressImage(file: File, maxSize = 350): Promise<string> {
+export function compressImage(
+  file: File,
+  maxSize = 350,
+  mimeType: "image/png" | "image/jpeg" = "image/png",
+  quality = 0.85
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = (e) => {
@@ -197,7 +284,7 @@ export function compressImage(file: File, maxSize = 350): Promise<string> {
         canvas.height = height;
         const ctx = canvas.getContext("2d");
         ctx?.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL("image/png", 0.85));
+        resolve(canvas.toDataURL(mimeType, quality));
       };
       img.onerror = reject;
       img.src = e.target?.result as string;
