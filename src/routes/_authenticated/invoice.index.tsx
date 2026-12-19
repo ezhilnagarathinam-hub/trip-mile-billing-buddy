@@ -11,10 +11,10 @@ import { fmtDT, inr, statusStyle } from "@/lib/format";
 
 export const Route = createFileRoute("/_authenticated/invoice/")({
   head: () => ({ meta: [
-    { title: "Choose a Trip for Invoicing — Raman Travels" },
-    { name: "description", content: "Find a completed trip and prepare its Raman Travels invoice." },
-    { property: "og:title", content: "Choose a Trip for Invoicing — Raman Travels" },
-    { property: "og:description", content: "Find a completed trip and prepare its Raman Travels invoice." },
+    { title: "Choose a Trip for Invoicing — Raman Cabs" },
+    { name: "description", content: "Find a completed trip and prepare its Raman Cabs invoice." },
+    { property: "og:title", content: "Choose a Trip for Invoicing — Raman Cabs" },
+    { property: "og:description", content: "Find a completed trip and prepare its Raman Cabs invoice." },
     { property: "og:type", content: "website" },
     { name: "twitter:card", content: "summary" },
   ] }),

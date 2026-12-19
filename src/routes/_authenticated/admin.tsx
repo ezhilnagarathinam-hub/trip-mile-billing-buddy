@@ -1,9 +1,10 @@
 import { createFileRoute, Link, Navigate } from "@tanstack/react-router";
+import { useServerFn } from "@tanstack/react-start";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { toPng } from "html-to-image";
 import { toast } from "sonner";
-import { Check, X, Trash2, Plus, Car, Pencil, Save, BadgeCheck, Clock3, MessageCircle, Upload, QrCode, Image as ImageIcon, Download, Calendar, List, Layers, Filter, Printer, FileDown, Gauge, Camera, ShieldCheck, MapPin } from "lucide-react";
+import { Check, X, Trash2, Plus, Car, Pencil, Save, BadgeCheck, Clock3, MessageCircle, Upload, QrCode, Image as ImageIcon, Download, Calendar, List, Layers, Filter, Printer, FileDown, Gauge, Camera, ShieldCheck, MapPin, KeyRound, Eye, EyeOff, ZoomIn, ZoomOut, RotateCcw } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import type { Tables } from "@/integrations/supabase/types";
 import { useMe } from "@/hooks/use-auth";
@@ -18,14 +19,52 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { BRAND, fmtDT, fmtDur, inr, statusStyle, summarizeDriverBata, waPhone, groupTripsByDay } from "@/lib/format";
-import { TripTypeConfig, TripChargeItem, DEFAULT_TRIP_TYPES, parseTripTypes, getStoredQr, setStoredQr, compressImage, getDefaultChargesForType } from "@/lib/trip-types";
+import { TripTypeConfig, TripChargeItem, CarTypeRate, DEFAULT_TRIP_TYPES, parseTripTypes, getStoredQr, setStoredQr, compressImage, getDefaultChargesForType, getEffectiveTripRates, updateCarRateField } from "@/lib/trip-types";
+import { deleteOdometerPhotosFromStorage } from "@/lib/odometer-storage";
+import { adminResetDriverPassword } from "@/lib/demo.functions";
+
+async function persistTripTypeConfigs(
+  updatedTypes: TripTypeConfig[],
+  paymentLink: string,
+  qrImage: string
+): Promise<{ error: { message: string } | null }> {
+  const primary = updatedTypes[0] || DEFAULT_TRIP_TYPES[0]!;
+  const configsWithQr = updatedTypes.map((t, idx) => ({
+    ...t,
+    ...(idx === 0 ? { qr_code_image: qrImage } : {}),
+  }));
+
+  const payload = {
+    rate_per_km: primary.rate_per_km,
+    minimum_km: primary.minimum_km,
+    minimum_fare: primary.minimum_fare,
+    driver_bata: primary.driver_bata_enabled ? primary.driver_bata_value : 0,
+    up_down: primary.up_down,
+    include_driver_bata_in_invoice: primary.driver_bata_included,
+    default_payment_link: paymentLink,
+    trip_type_configs: configsWithQr as any,
+    updated_at: new Date().toISOString(),
+  };
+
+  setStoredQr(qrImage);
+
+  let { error } = await supabase
+    .from("settings")
+    .update({ ...payload, payment_qr_image: qrImage } as any)
+    .eq("id", 1);
+  if (error) {
+    const res = await supabase.from("settings").update(payload).eq("id", 1);
+    error = res.error;
+  }
+  return { error };
+}
 
 export const Route = createFileRoute("/_authenticated/admin")({
   head: () => ({
     meta: [
-      { title: "Admin Reports & Settings — Raman Travels" },
+      { title: "Admin Reports & Settings — Raman Cabs" },
       { name: "description", content: "Review travel reports, approve drivers, manage charges, and track driver bata settlements." },
-      { property: "og:title", content: "Admin Reports & Settings — Raman Travels" },
+      { property: "og:title", content: "Admin Reports & Settings — Raman Cabs" },
       { property: "og:description", content: "Review travel reports, approve drivers, manage charges, and track driver bata settlements." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },
@@ -36,12 +75,53 @@ export const Route = createFileRoute("/_authenticated/admin")({
 
 function AdminPage() {
   const { data: me, isLoading } = useMe();
+  const [pwOpen, setPwOpen] = useState(false);
+  const [newPw, setNewPw] = useState("");
+  const [confirmPw, setConfirmPw] = useState("");
+  const [showAdminNewPw, setShowAdminNewPw] = useState(false);
+  const [showAdminConfirmPw, setShowAdminConfirmPw] = useState(false);
+  const [pwBusy, setPwBusy] = useState(false);
+
   if (isLoading) return null;
   if (!me?.isAdmin) return <Navigate to="/driver" />;
+
+  async function handleChangePassword(e: React.FormEvent) {
+    e.preventDefault();
+    if (newPw.length < 6) {
+      toast.error("Password must be at least 6 characters");
+      return;
+    }
+    if (newPw !== confirmPw) {
+      toast.error("Passwords do not match");
+      return;
+    }
+    if (!window.confirm("Confirm: Update your admin login password?")) return;
+    setPwBusy(true);
+    const { error } = await supabase.auth.updateUser({ password: newPw });
+    setPwBusy(false);
+    if (error) {
+      toast.error(error.message);
+      return;
+    }
+    toast.success("Password updated successfully");
+    setNewPw("");
+    setConfirmPw("");
+    setPwOpen(false);
+  }
+
   return (
     <div className="min-h-screen">
       <AppHeader title="Admin" name={me.profile?.full_name} />
-      <main className="mx-auto max-w-6xl p-4">
+      <main className="mx-auto max-w-6xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs text-muted-foreground">
+            Signed in as <b className="text-foreground">{me.profile?.full_name || me.user.email}</b>
+          </div>
+          <Button variant="outline" size="sm" className="h-8 text-xs gap-1.5" onClick={() => setPwOpen(true)}>
+            <KeyRound className="h-3.5 w-3.5 text-primary" /> Change Password
+          </Button>
+        </div>
+
         <Tabs defaultValue="reports">
           <TabsList className="flex w-full justify-start gap-1.5 overflow-x-auto rounded-xl border bg-muted/70 p-1.5 sm:grid sm:grid-cols-5">
             <TabsTrigger value="reports" className="min-h-10 shrink-0 px-3.5 text-xs sm:text-sm font-semibold data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">Travel report</TabsTrigger>
@@ -56,6 +136,69 @@ function AdminPage() {
           <TabsContent value="charges"><Charges /></TabsContent>
           <TabsContent value="cabs"><CabTypes /></TabsContent>
         </Tabs>
+
+        <Dialog open={pwOpen} onOpenChange={setPwOpen}>
+          <DialogContent className="max-w-sm">
+            <DialogHeader>
+              <DialogTitle>Change Admin Password</DialogTitle>
+              <DialogDescription className="text-xs">
+                Update the password for {me.user.email}
+              </DialogDescription>
+            </DialogHeader>
+            <form onSubmit={handleChangePassword} className="space-y-3 pt-1">
+              <div>
+                <Label htmlFor="admin-new-pw" className="text-xs">New Password (min 6 characters)</Label>
+                <div className="relative mt-1">
+                  <Input
+                    id="admin-new-pw"
+                    type={showAdminNewPw ? "text" : "password"}
+                    minLength={6}
+                    required
+                    value={newPw}
+                    onChange={(e) => setNewPw(e.target.value)}
+                    className="pr-10"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowAdminNewPw((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    aria-label={showAdminNewPw ? "Hide password" : "Show password"}
+                  >
+                    {showAdminNewPw ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+              <div>
+                <Label htmlFor="admin-confirm-pw" className="text-xs">Confirm New Password</Label>
+                <div className="relative mt-1">
+                  <Input
+                    id="admin-confirm-pw"
+                    type={showAdminConfirmPw ? "text" : "password"}
+                    minLength={6}
+                    required
+                    value={confirmPw}
+                    onChange={(e) => setConfirmPw(e.target.value)}
+                    className="pr-10"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowAdminConfirmPw((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    aria-label={showAdminConfirmPw ? "Hide password" : "Show password"}
+                  >
+                    {showAdminConfirmPw ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+              <DialogFooter className="gap-2 pt-2">
+                <Button type="button" variant="outline" onClick={() => setPwOpen(false)}>Cancel</Button>
+                <Button type="submit" disabled={pwBusy}>
+                  {pwBusy ? "Updating…" : "Update Password"}
+                </Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        </Dialog>
       </main>
     </div>
   );
@@ -66,7 +209,26 @@ function Reports() {
   const [driver, setDriver] = useState("all");
   const [viewMode, setViewMode] = useState<"list" | "day" | "trip">("list");
   const [inspectTrip, setInspectTrip] = useState<Tables<"trips"> | null>(null);
+  const [zoomPhoto, setZoomPhoto] = useState<{ label: string; src: string; filename: string } | null>(null);
+  const [zoomScale, setZoomScale] = useState(1);
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
+
+  async function downloadOdoPhoto(src: string, filename: string) {
+    try {
+      const res = await fetch(src);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      window.open(src, "_blank", "noopener,noreferrer");
+    }
+  }
   const trips = useQuery({
     queryKey: ["all-trips"],
     queryFn: async () => (await supabase.from("trips").select("*").order("created_at", { ascending: false })).data ?? [],
@@ -82,7 +244,11 @@ function Reports() {
   const dayGroups = groupTripsByDay(list);
 
   async function verifyOdometer(trip: Tables<"trips">) {
+    if (!window.confirm(`Mark odometer reading verified for ${trip.trip_code} and delete odometer photos from storage?`)) {
+      return;
+    }
     setVerifyingId(trip.id);
+    await deleteOdometerPhotosFromStorage([trip.start_odometer_photo, trip.end_odometer_photo]);
     const { error } = await supabase
       .from("trips")
       .update({
@@ -97,7 +263,7 @@ function Reports() {
       toast.error(error.message);
       return;
     }
-    toast.success(`Odometer verified for ${trip.trip_code} & photos deleted to save space`);
+    toast.success(`Odometer verified for ${trip.trip_code} & photos deleted from storage`);
     if (inspectTrip?.id === trip.id) setInspectTrip(null);
     qc.invalidateQueries({ queryKey: ["all-trips"] });
     qc.invalidateQueries({ queryKey: ["bata-settlements"] });
@@ -107,22 +273,50 @@ function Reports() {
     const hasPhotos = Boolean(t.start_odometer_photo || t.end_odometer_photo);
     if (t.odometer_verified) {
       return (
-        <span className="mt-1 inline-flex items-center gap-1 rounded bg-success/15 px-1.5 py-0.5 text-[10px] font-semibold text-success">
-          <ShieldCheck className="h-3 w-3" /> Verified
-        </span>
+        <div className="space-y-0.5">
+          <span className="inline-flex items-center gap-1 rounded bg-success/15 px-1.5 py-0.5 text-[10px] font-semibold text-success">
+            <ShieldCheck className="h-3 w-3" /> Verified Odo Reading
+          </span>
+          <div className="text-[11px] font-mono font-semibold text-foreground whitespace-nowrap">
+            {t.start_odometer != null && t.end_odometer != null
+              ? `${t.start_odometer} ➔ ${t.end_odometer} (${Number((t.end_odometer - t.start_odometer).toFixed(1))} km)`
+              : `${t.distance_km} km`}
+          </div>
+        </div>
       );
     }
-    if (!hasPhotos) return null;
+    if (!hasPhotos) {
+      return <span className="text-[11px] text-muted-foreground">No images</span>;
+    }
     return (
-      <div className="mt-1 flex flex-wrap items-center gap-1.5">
-        <button
-          type="button"
-          onClick={() => setInspectTrip(t)}
-          className="inline-flex items-center gap-1 rounded border border-primary/40 bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold text-primary hover:bg-primary/20 transition-colors"
-        >
-          <Camera className="h-3 w-3" /> View Photo
-        </button>
-        <label className="inline-flex items-center gap-1 cursor-pointer text-[10px] font-medium text-muted-foreground hover:text-foreground">
+      <div className="flex flex-wrap items-center gap-1.5">
+        {t.start_odometer_photo && (
+          <button
+            type="button"
+            onClick={() => setInspectTrip(t)}
+            title="Click to enlarge Start Odometer photo"
+            className="group relative overflow-hidden rounded border border-primary/40 bg-card hover:ring-2 hover:ring-primary/50 transition-all"
+          >
+            <img src={t.start_odometer_photo} alt="Start odo" className="h-10 w-14 object-cover" />
+            <span className="absolute bottom-0 left-0 right-0 bg-black/65 text-[8px] font-semibold text-white text-center leading-tight py-0.5">
+              Start
+            </span>
+          </button>
+        )}
+        {t.end_odometer_photo && (
+          <button
+            type="button"
+            onClick={() => setInspectTrip(t)}
+            title="Click to enlarge End Odometer photo"
+            className="group relative overflow-hidden rounded border border-primary/40 bg-card hover:ring-2 hover:ring-primary/50 transition-all"
+          >
+            <img src={t.end_odometer_photo} alt="End odo" className="h-10 w-14 object-cover" />
+            <span className="absolute bottom-0 left-0 right-0 bg-black/65 text-[8px] font-semibold text-white text-center leading-tight py-0.5">
+              End
+            </span>
+          </button>
+        )}
+        <label className="inline-flex items-center gap-1 cursor-pointer rounded border border-border bg-muted/40 px-1.5 py-1 text-[10px] font-semibold text-foreground hover:bg-muted">
           <Checkbox
             checked={false}
             disabled={verifyingId === t.id}
@@ -130,7 +324,7 @@ function Reports() {
               if (checked) verifyOdometer(t);
             }}
           />
-          <span>Verify</span>
+          <span>{verifyingId === t.id ? "Deleting…" : "Verified"}</span>
         </label>
       </div>
     );
@@ -229,7 +423,7 @@ function Reports() {
           <Table>
             <TableHeader><TableRow>
               <TableHead>Trip</TableHead><TableHead>Driver</TableHead><TableHead>Customer</TableHead><TableHead>Start</TableHead><TableHead>End</TableHead>
-              <TableHead>Duration</TableHead><TableHead>Km & Odo</TableHead><TableHead>Route</TableHead><TableHead>Amount</TableHead><TableHead>Status</TableHead>
+              <TableHead>Duration</TableHead><TableHead>Km & Odo</TableHead><TableHead>Route</TableHead><TableHead>Amount</TableHead><TableHead>Status</TableHead><TableHead>Odo Images</TableHead>
             </TableRow></TableHeader>
             <TableBody>
               {list.map((t) => (
@@ -249,7 +443,6 @@ function Reports() {
                     {t.start_odometer != null && t.end_odometer != null && (
                       <div className="text-[10px] font-mono text-muted-foreground">{t.start_odometer} ➔ {t.end_odometer}</div>
                     )}
-                    {renderOdoPhotoCell(t)}
                   </TableCell>
                   <TableCell className="max-w-56 text-xs" title={`${t.start_address || "—"} → ${t.end_address || "…"}`}>
                     <div className="truncate">{(t.start_address || "—").split(",")[0]} → {(t.end_address || "…").split(",")[0] || "…"}</div>
@@ -276,9 +469,10 @@ function Reports() {
                     <span className={`rounded px-2 py-0.5 text-xs font-semibold uppercase ${statusStyle[t.status] ?? "bg-muted text-foreground"}`}>{t.status}</span>
                     {t.status === "cancelled" && t.cancel_reason && <div className="mt-1 max-w-48 text-xs text-destructive">Reason: {t.cancel_reason}</div>}
                   </TableCell>
+                  <TableCell>{renderOdoPhotoCell(t)}</TableCell>
                 </TableRow>
               ))}
-              {list.length === 0 && <TableRow><TableCell colSpan={10} className="py-8 text-center text-muted-foreground">No trips yet.</TableCell></TableRow>}
+              {list.length === 0 && <TableRow><TableCell colSpan={11} className="py-8 text-center text-muted-foreground">No trips yet.</TableCell></TableRow>}
             </TableBody>
           </Table>
         </CardContent></Card>
@@ -305,7 +499,7 @@ function Reports() {
                 <Table>
                   <TableHeader><TableRow>
                     <TableHead>Trip</TableHead><TableHead>Driver</TableHead><TableHead>Customer</TableHead><TableHead>Time</TableHead>
-                    <TableHead>Km & Odo</TableHead><TableHead>Route</TableHead><TableHead>Amount</TableHead><TableHead>Status</TableHead>
+                    <TableHead>Km & Odo</TableHead><TableHead>Route</TableHead><TableHead>Amount</TableHead><TableHead>Status</TableHead><TableHead>Odo Images</TableHead>
                   </TableRow></TableHeader>
                   <TableBody>
                     {day.trips.map((t) => (
@@ -322,7 +516,6 @@ function Reports() {
                           {t.start_odometer != null && t.end_odometer != null && (
                             <div className="text-[10px] font-mono text-muted-foreground">{t.start_odometer} - {t.end_odometer}</div>
                           )}
-                          {renderOdoPhotoCell(t)}
                         </TableCell>
                         <TableCell className="max-w-44 text-xs">
                           <div className="truncate">{(t.start_address || "—").split(",")[0]} ➔ {(t.end_address || "…").split(",")[0] || "…"}</div>
@@ -348,6 +541,7 @@ function Reports() {
                         <TableCell>
                           <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${statusStyle[t.status] ?? "bg-muted text-foreground"}`}>{t.status}</span>
                         </TableCell>
+                        <TableCell>{renderOdoPhotoCell(t)}</TableCell>
                       </TableRow>
                     ))}
                   </TableBody>
@@ -433,11 +627,49 @@ function Reports() {
                   </span>
                 </div>
                 {inspectTrip.start_odometer_photo ? (
-                  <img
-                    src={inspectTrip.start_odometer_photo}
-                    alt="Start odometer photo"
-                    className="w-full max-h-64 object-contain rounded border bg-black/5"
-                  />
+                  <div className="space-y-2">
+                    <img
+                      src={inspectTrip.start_odometer_photo}
+                      alt="Start odometer photo"
+                      onClick={() => {
+                        setZoomScale(1.5);
+                        setZoomPhoto({
+                          label: `${inspectTrip.trip_code} — Start Odometer`,
+                          src: inspectTrip.start_odometer_photo!,
+                          filename: `${inspectTrip.trip_code}-start-odometer.jpg`,
+                        });
+                      }}
+                      className="w-full max-h-64 object-contain rounded border bg-black/5 cursor-zoom-in"
+                      title="Click to zoom"
+                    />
+                    <div className="flex items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-xs flex-1 gap-1"
+                        onClick={() => {
+                          setZoomScale(1.5);
+                          setZoomPhoto({
+                            label: `${inspectTrip.trip_code} — Start Odometer`,
+                            src: inspectTrip.start_odometer_photo!,
+                            filename: `${inspectTrip.trip_code}-start-odometer.jpg`,
+                          });
+                        }}
+                      >
+                        <ZoomIn className="h-3.5 w-3.5" /> Zoom
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-xs flex-1 gap-1"
+                        onClick={() => downloadOdoPhoto(inspectTrip.start_odometer_photo!, `${inspectTrip.trip_code}-start-odometer.jpg`)}
+                      >
+                        <Download className="h-3.5 w-3.5" /> Download
+                      </Button>
+                    </div>
+                  </div>
                 ) : (
                   <div className="h-40 flex items-center justify-center rounded border border-dashed text-xs text-muted-foreground">
                     No start photo uploaded
@@ -453,11 +685,49 @@ function Reports() {
                   </span>
                 </div>
                 {inspectTrip.end_odometer_photo ? (
-                  <img
-                    src={inspectTrip.end_odometer_photo}
-                    alt="End odometer photo"
-                    className="w-full max-h-64 object-contain rounded border bg-black/5"
-                  />
+                  <div className="space-y-2">
+                    <img
+                      src={inspectTrip.end_odometer_photo}
+                      alt="End odometer photo"
+                      onClick={() => {
+                        setZoomScale(1.5);
+                        setZoomPhoto({
+                          label: `${inspectTrip.trip_code} — End Odometer`,
+                          src: inspectTrip.end_odometer_photo!,
+                          filename: `${inspectTrip.trip_code}-end-odometer.jpg`,
+                        });
+                      }}
+                      className="w-full max-h-64 object-contain rounded border bg-black/5 cursor-zoom-in"
+                      title="Click to zoom"
+                    />
+                    <div className="flex items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-xs flex-1 gap-1"
+                        onClick={() => {
+                          setZoomScale(1.5);
+                          setZoomPhoto({
+                            label: `${inspectTrip.trip_code} — End Odometer`,
+                            src: inspectTrip.end_odometer_photo!,
+                            filename: `${inspectTrip.trip_code}-end-odometer.jpg`,
+                          });
+                        }}
+                      >
+                        <ZoomIn className="h-3.5 w-3.5" /> Zoom
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-xs flex-1 gap-1"
+                        onClick={() => downloadOdoPhoto(inspectTrip.end_odometer_photo!, `${inspectTrip.trip_code}-end-odometer.jpg`)}
+                      >
+                        <Download className="h-3.5 w-3.5" /> Download
+                      </Button>
+                    </div>
+                  </div>
                 ) : (
                   <div className="h-40 flex items-center justify-center rounded border border-dashed text-xs text-muted-foreground">
                     No end photo uploaded
@@ -482,12 +752,56 @@ function Reports() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Fullscreen Zoom & Download Lightbox for Odometer Photo */}
+      <Dialog open={!!zoomPhoto} onOpenChange={(open) => { if (!open) setZoomPhoto(null); }}>
+        <DialogContent className="max-w-4xl max-h-[92vh] flex flex-col">
+          <DialogHeader>
+            <DialogTitle className="flex flex-wrap items-center justify-between gap-2 pr-6 text-base">
+              <span>{zoomPhoto?.label}</span>
+              <div className="flex items-center gap-1.5">
+                <Button type="button" size="sm" variant="outline" className="h-7 px-2" onClick={() => setZoomScale((s) => Math.max(0.5, Number((s - 0.5).toFixed(1))))}>
+                  <ZoomOut className="h-3.5 w-3.5" />
+                </Button>
+                <span className="text-xs font-mono w-12 text-center">{Math.round(zoomScale * 100)}%</span>
+                <Button type="button" size="sm" variant="outline" className="h-7 px-2" onClick={() => setZoomScale((s) => Math.min(4, Number((s + 0.5).toFixed(1))))}>
+                  <ZoomIn className="h-3.5 w-3.5" />
+                </Button>
+                <Button type="button" size="sm" variant="outline" className="h-7 px-2" onClick={() => setZoomScale(1)} title="Reset zoom">
+                  <RotateCcw className="h-3.5 w-3.5" />
+                </Button>
+                {zoomPhoto && (
+                  <Button type="button" size="sm" variant="secondary" className="h-7 px-2.5 text-xs gap-1" onClick={() => downloadOdoPhoto(zoomPhoto.src, zoomPhoto.filename)}>
+                    <Download className="h-3.5 w-3.5" /> Download
+                  </Button>
+                )}
+              </div>
+            </DialogTitle>
+          </DialogHeader>
+          {zoomPhoto && (
+            <div className="flex-1 overflow-auto rounded-lg border bg-black/90 p-4 flex items-center justify-center min-h-[300px] max-h-[72vh]">
+              <img
+                src={zoomPhoto.src}
+                alt={zoomPhoto.label}
+                style={{ transform: `scale(${zoomScale})`, transformOrigin: "center center" }}
+                className="max-w-full max-h-[65vh] object-contain transition-transform duration-150"
+              />
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
 
 function Drivers() {
   const qc = useQueryClient();
+  const resetDriverPwFn = useServerFn(adminResetDriverPassword);
+  const [resetTarget, setResetTarget] = useState<{ id: string; name: string; email: string } | null>(null);
+  const [driverNewPw, setDriverNewPw] = useState("");
+  const [showDriverPw, setShowDriverPw] = useState(false);
+  const [resetBusy, setResetBusy] = useState(false);
+
   const q = useQuery({
     queryKey: ["drivers"],
     queryFn: async () => {
@@ -502,19 +816,91 @@ function Drivers() {
     toast.success(`Driver ${status}`);
     qc.invalidateQueries({ queryKey: ["drivers"] });
   }
+  async function handleResetDriverPassword(e: React.FormEvent) {
+    e.preventDefault();
+    if (!resetTarget) return;
+    if (driverNewPw.length < 6) {
+      toast.error("Password must be at least 6 characters");
+      return;
+    }
+    if (!window.confirm(`Confirm: Reset password for ${resetTarget.name}?`)) return;
+    setResetBusy(true);
+    try {
+      await resetDriverPwFn({ data: { targetUserId: resetTarget.id, newPassword: driverNewPw } });
+      toast.success(`Password updated for ${resetTarget.name}`);
+      setResetTarget(null);
+      setDriverNewPw("");
+    } catch (err) {
+      toast.error((err as Error)?.message || "Failed to reset password");
+    } finally {
+      setResetBusy(false);
+    }
+  }
   return (
     <Card className="mt-4"><CardContent className="space-y-2 pt-6">
       {q.data?.map((d) => (
         <div key={d.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-3">
           <div><div className="font-semibold">{d.full_name || d.email}</div><div className="text-xs text-muted-foreground">{d.email} · {d.phone} · joined {fmtDT(d.created_at)}</div></div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className={`rounded px-2 py-0.5 text-xs font-semibold uppercase ${d.status === "approved" ? "bg-success text-success-foreground" : d.status === "rejected" ? "bg-destructive text-destructive-foreground" : "bg-accent"}`}>{d.status}</span>
             {d.status !== "approved" && <Button size="sm" onClick={() => setStatus(d.id, "approved")}><Check className="mr-1 h-4 w-4" />Approve</Button>}
             {d.status !== "rejected" && <Button size="sm" variant="outline" onClick={() => setStatus(d.id, "rejected")}><X className="mr-1 h-4 w-4" />Reject</Button>}
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setResetTarget({ id: d.id, name: d.full_name || d.email || "Driver", email: d.email || "" });
+                setDriverNewPw("");
+                setShowDriverPw(false);
+              }}
+            >
+              <KeyRound className="mr-1 h-3.5 w-3.5 text-primary" /> Reset Password
+            </Button>
           </div>
         </div>
       ))}
       {q.data?.length === 0 && <p className="text-muted-foreground">No drivers yet.</p>}
+
+      <Dialog open={!!resetTarget} onOpenChange={(open) => { if (!open) { setResetTarget(null); setDriverNewPw(""); } }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Reset Driver Password</DialogTitle>
+            <DialogDescription className="text-xs">
+              Set a new login password for <b>{resetTarget?.name}</b> ({resetTarget?.email}) without sending a reset email.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleResetDriverPassword} className="space-y-3 pt-1">
+            <div>
+              <Label htmlFor="driver-reset-pw" className="text-xs">New Password (min 6 characters)</Label>
+              <div className="relative mt-1">
+                <Input
+                  id="driver-reset-pw"
+                  type={showDriverPw ? "text" : "password"}
+                  minLength={6}
+                  required
+                  value={driverNewPw}
+                  onChange={(e) => setDriverNewPw(e.target.value)}
+                  className="pr-10"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowDriverPw((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  aria-label={showDriverPw ? "Hide password" : "Show password"}
+                >
+                  {showDriverPw ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
+            <DialogFooter className="gap-2 pt-2">
+              <Button type="button" variant="outline" onClick={() => setResetTarget(null)}>Cancel</Button>
+              <Button type="submit" disabled={resetBusy}>
+                {resetBusy ? "Updating…" : "Update Password"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </CardContent></Card>
   );
 }
@@ -1471,7 +1857,7 @@ function DriverBata() {
 
         <div class="footer">
           <div>
-            <div>Statement generated from Raman Travels Administrative Console.</div>
+            <div>Statement generated from Raman Cabs Administrative Console.</div>
             <div>For questions regarding calculations, contact administrator at ${BRAND.contact}.</div>
           </div>
           <div style="display:flex; gap:40px;">
@@ -1526,11 +1912,10 @@ function DriverBata() {
             <button
               type="button"
               onClick={() => { setSelectedDriverId("all"); setSelectedTrips({}); }}
-              className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold border transition-colors ${
-                selectedDriverId === "all"
-                  ? "bg-primary text-primary-foreground border-primary shadow-sm"
-                  : "bg-background text-muted-foreground border-border hover:text-foreground"
-              }`}
+              className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold border transition-colors ${selectedDriverId === "all"
+                ? "bg-primary text-primary-foreground border-primary shadow-sm"
+                : "bg-background text-muted-foreground border-border hover:text-foreground"
+                }`}
             >
               All Drivers ({driverSummaries.length})
             </button>
@@ -1541,11 +1926,10 @@ function DriverBata() {
                   key={d.driverId}
                   type="button"
                   onClick={() => { setSelectedDriverId(d.driverId); setSelectedTrips({}); }}
-                  className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold border transition-colors flex items-center gap-1.5 ${
-                    active
-                      ? "bg-primary text-primary-foreground border-primary shadow-sm"
-                      : "bg-background text-foreground border-border hover:border-primary/50"
-                  }`}
+                  className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold border transition-colors flex items-center gap-1.5 ${active
+                    ? "bg-primary text-primary-foreground border-primary shadow-sm"
+                    : "bg-background text-foreground border-border hover:border-primary/50"
+                    }`}
                 >
                   <span>{d.name}</span>
                   {d.pending > 0 ? (
@@ -1747,11 +2131,10 @@ function DriverBata() {
                   key={item.id}
                   type="button"
                   onClick={() => setBataSection(item.id)}
-                  className={`shrink-0 lg:w-full flex items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-left text-xs font-semibold transition-all ${
-                    active
-                      ? "bg-primary text-primary-foreground shadow-sm"
-                      : "text-foreground hover:bg-muted/70"
-                  }`}
+                  className={`shrink-0 lg:w-full flex items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-left text-xs font-semibold transition-all ${active
+                    ? "bg-primary text-primary-foreground shadow-sm"
+                    : "text-foreground hover:bg-muted/70"
+                    }`}
                 >
                   <span className="truncate">{item.label}</span>
                   <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${active ? "bg-white/20 text-white" : item.badgeClass}`}>
@@ -1766,818 +2149,813 @@ function DriverBata() {
         {/* Right Content Pane */}
         <div className="flex-1 min-w-0 w-full space-y-4">
 
-        {/* SECTION 1: BATA EXCLUDED / NOT INCLUDED */}
-        {bataSection === "excluded" && (
-          <Card className="border-border shadow-sm">
-            <CardHeader className="pb-3 border-b bg-card/40">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <CardTitle className="text-lg font-bold flex items-center gap-2">
-                    <span>Bata Excluded / Not Included in Customer Bill</span>
-                    <span className="rounded-full bg-accent text-accent-foreground border px-2 py-0.5 text-xs font-semibold">
-                      Company Payout
-                    </span>
-                  </CardTitle>
-                  <CardDescription className="text-xs mt-1">
-                    All trips where driver bata was excluded or ₹0. Enter/fix the bata amount in the row, select trips, and click Create Bill &amp; Settle.
-                  </CardDescription>
-                </div>
-                <div className="flex flex-wrap items-center gap-4 text-xs">
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-muted-foreground">
-                    <Checkbox checked={showSettledExcluded} onCheckedChange={(v) => setShowSettledExcluded(v === true)} />
-                    <span>Show settled</span>
-                  </label>
-                  <span>Total: <b className="text-foreground">{inr(excludedTotal)}</b></span>
-                  <span className="text-success font-medium">Settled: <b>{inr(excludedSettled)}</b></span>
-                  <span className="text-destructive font-medium">Pending: <b>{inr(excludedPending)}</b></span>
-                </div>
-              </div>
-            </CardHeader>
-
-            <CardContent className="p-0">
-              <div className="overflow-x-auto max-h-[520px] overflow-y-auto">
-                <Table>
-                  <TableHeader className="bg-muted/30 sticky top-0 z-10 backdrop-blur-sm">
-                    <TableRow>
-                      <TableHead className="w-10">
-                        <Checkbox
-                          aria-label="Select all unbilled excluded trips"
-                          checked={
-                            excludedTrips.filter((t) => !t.driver_bata_settled && !alreadyBilledTripIds.has(t.id)).length > 0 &&
-                            excludedTrips
-                              .filter((t) => !t.driver_bata_settled && !alreadyBilledTripIds.has(t.id))
-                              .every((t) => !!selectedTrips[t.id])
-                          }
-                          onCheckedChange={(checked) => {
-                            const next = { ...selectedTrips };
-                            excludedTrips
-                              .filter((t) => !t.driver_bata_settled && !alreadyBilledTripIds.has(t.id))
-                              .forEach((t) => {
-                                if (checked) next[t.id] = true;
-                                else delete next[t.id];
-                              });
-                            setSelectedTrips(next);
-                          }}
-                        />
-                      </TableHead>
-                      <TableHead className="text-xs">Trip &amp; Date</TableHead>
-                      <TableHead className="text-xs">Driver &amp; Customer</TableHead>
-                      <TableHead className="text-xs">Trip Type &amp; Distance</TableHead>
-                      <TableHead className="text-right text-xs">Fix Bata (₹)</TableHead>
-                      <TableHead className="text-right text-xs">Status</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {excludedTrips.map((trip) => {
-                      const isBilled = alreadyBilledTripIds.has(trip.id);
-                      const isSettled = trip.driver_bata_settled;
-                      const tripType = trip.trip_type || "Outstation trip";
-                      const odo = trip.start_odometer != null && trip.end_odometer != null
-                        ? `${trip.start_odometer} ➔ ${trip.end_odometer} (${(Number(trip.end_odometer) - Number(trip.start_odometer)).toFixed(1)} km)`
-                        : `${trip.distance_km} km`;
-
-                      return (
-                        <TableRow key={trip.id} className="text-xs hover:bg-muted/40">
-                          <TableCell>
-                            <Checkbox
-                              aria-label={`Select ${trip.trip_code}`}
-                              checked={!!selectedTrips[trip.id]}
-                              disabled={isSettled || isBilled}
-                              onCheckedChange={(checked) =>
-                                setSelectedTrips((curr) => ({ ...curr, [trip.id]: checked === true }))
-                              }
-                            />
-                          </TableCell>
-                          <TableCell className="space-y-0.5">
-                            <Link className="font-bold underline text-primary block" to="/invoice/$tripId" params={{ tripId: trip.id }}>
-                              {trip.trip_code}
-                            </Link>
-                            <span className="text-[11px] text-muted-foreground block whitespace-nowrap">
-                              {fmtDT(trip.end_time || trip.created_at)}
-                            </span>
-                          </TableCell>
-                          <TableCell className="space-y-0.5">
-                            <div className="font-semibold">{trip.driver_name || "Driver"}</div>
-                            <div className="text-[11px] text-muted-foreground">{trip.customer_name}</div>
-                          </TableCell>
-                          <TableCell className="space-y-0.5">
-                            <span className="inline-block rounded-full border border-border bg-card px-2 py-0.5 text-[10px] font-semibold text-foreground">{tripType}</span>
-                            <div className="text-[11px] text-muted-foreground font-mono">{odo}</div>
-                          </TableCell>
-                          <TableCell className="text-right font-bold text-xs whitespace-nowrap">
-                            {!isSettled && !isBilled ? (
-                              <div className="inline-flex items-center justify-end gap-1">
-                                <span className="text-muted-foreground">₹</span>
-                                <Input
-                                  type="number"
-                                  min={0}
-                                  step="10"
-                                  className="w-24 h-8 text-right text-xs font-bold bg-background"
-                                  value={bataDrafts[trip.id] ?? String(Number(trip.driver_bata || 0))}
-                                  disabled={saving === trip.id}
-                                  onChange={(e) => {
-                                    setBataDrafts((curr) => ({ ...curr, [trip.id]: e.target.value }));
-                                  }}
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Enter") {
-                                      const nextVal = getTripBata(trip);
-                                      if (nextVal !== Number(trip.driver_bata || 0)) {
-                                        updateTripBata(trip.id, nextVal);
-                                      }
-                                    }
-                                  }}
-                                />
-                                {bataDrafts[trip.id] !== undefined && getTripBata(trip) !== Number(trip.driver_bata || 0) && (
-                                  <Button
-                                    type="button"
-                                    size="icon"
-                                    variant="outline"
-                                    className="h-8 w-8 shrink-0 text-primary border-primary/40"
-                                    title="Save bata amount"
-                                    disabled={saving === trip.id}
-                                    onClick={() => updateTripBata(trip.id, getTripBata(trip))}
-                                  >
-                                    <Save className="h-3.5 w-3.5" />
-                                  </Button>
-                                )}
-                              </div>
-                            ) : (
-                              inr(Number(trip.driver_bata || 0))
-                            )}
-                          </TableCell>
-                          <TableCell className="text-right">
-                            {isSettled ? (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-semibold text-success">
-                                <BadgeCheck className="h-3.5 w-3.5" /> Settled
-                              </span>
-                            ) : isBilled ? (
-                              <div className="inline-flex items-center justify-end gap-1.5">
-                                <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-semibold text-muted-foreground">In Bill</span>
-                                {(() => {
-                                  const bill = allBills.find((b) => b.trip_ids?.includes(trip.id));
-                                  return bill ? (
-                                    <Button size="sm" variant="outline" className="h-6 text-[10px] px-2" onClick={() => openBillViewer(bill)}>
-                                      <Pencil className="mr-1 h-3 w-3" /> Edit
-                                    </Button>
-                                  ) : null;
-                                })()}
-                              </div>
-                            ) : (
-                              <div className="inline-flex items-center justify-end gap-1.5">
-                                <span className="inline-flex items-center gap-1 rounded-full bg-destructive/10 px-2 py-0.5 text-[11px] font-semibold text-destructive">
-                                  <Clock3 className="h-3.5 w-3.5" /> Unpaid
-                                </span>
-                                <Button
-                                  size="sm"
-                                  variant="secondary"
-                                  className="h-6 text-[10px] px-2"
-                                  disabled={saving === trip.id}
-                                  onClick={() => settleSingleExcludedTrip(trip)}
-                                >
-                                  Settle
-                                </Button>
-                              </div>
-                            )}
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                    {excludedTrips.length === 0 && (
-                      <TableRow>
-                        <TableCell colSpan={6} className="py-10 text-center text-xs text-muted-foreground">
-                          No trips found with excluded or zero driver bata.
-                        </TableCell>
-                      </TableRow>
-                    )}
-                  </TableBody>
-                </Table>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-3 p-4 border-t bg-muted/15">
-                <div className="text-sm">
-                  Selected: <b>{selectedCombinedTrips.length}</b> trip(s) · Total Payout: <b className="text-primary">{inr(selectedCombinedAmount)}</b>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={selectedCombinedTrips.length === 0}
-                    onClick={() => createTripBillFromSelected(false)}
-                    className="text-xs h-9 px-3"
-                  >
-                    Create Trip Bill (Pending)
-                  </Button>
-                  <Button
-                    size="sm"
-                    disabled={selectedCombinedTrips.length === 0}
-                    onClick={() => createTripBillFromSelected(true)}
-                    className="text-xs h-9 px-4 gap-1.5"
-                  >
-                    <BadgeCheck className="h-4 w-4" /> Settle &amp; Mark as Paid
-                  </Button>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-        )}
-
-        {/* SECTION 2: PENDING TRIP BILLS */}
-        {bataSection === "pending_bills" && (
-          <Card className="border-border shadow-sm">
-            <CardHeader className="pb-3 border-b">
-              <div className="flex items-center justify-between">
-                <div>
-                  <CardTitle className="text-base font-bold">Pending Trip Bills</CardTitle>
-                  <CardDescription className="text-xs">Trip settlement bills awaiting payment — mark settled &amp; paid to move to Closed Bills</CardDescription>
-                </div>
-                <span className="text-xs font-semibold text-destructive">{pendingTripBills.length} pending</span>
-              </div>
-            </CardHeader>
-            <CardContent className="p-0">
-              <div className="overflow-x-auto">
-                <Table>
-                  <TableHeader className="bg-muted/30">
-                    <TableRow>
-                      <TableHead className="text-xs font-semibold">Bill Code</TableHead>
-                      <TableHead className="text-xs font-semibold">Driver</TableHead>
-                      <TableHead className="text-xs font-semibold">Date</TableHead>
-                      <TableHead className="text-xs font-semibold">Details</TableHead>
-                      <TableHead className="text-xs font-semibold">Trips</TableHead>
-                      <TableHead className="text-xs font-semibold text-right">Amount</TableHead>
-                      <TableHead className="text-xs font-semibold text-right">Actions</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {pendingTripBills.map((bill) => {
-                      const linkedTrips = rows.filter((t) => bill.trip_ids?.includes(t.id));
-                      return (
-                        <TableRow key={bill.id} className="text-xs">
-                          <TableCell className="font-bold text-primary">{bill.bill_code}</TableCell>
-                          <TableCell className="font-medium">{bill.driver_name}</TableCell>
-                          <TableCell className="whitespace-nowrap text-muted-foreground">{fmtDT(bill.created_at)}</TableCell>
-                          <TableCell className="max-w-[200px] truncate">{bill.note || "Trip bata settlement"}</TableCell>
-                          <TableCell>
-                            <div className="flex flex-wrap gap-1 max-w-[180px]">
-                              {linkedTrips.length > 0 ? linkedTrips.map((lt) => (
-                                <span key={lt.id} className="inline-block rounded border border-primary/30 bg-primary/5 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-primary">
-                                  {lt.trip_code}
-                                </span>
-                              )) : (
-                                <span className="inline-block rounded-full border border-border bg-card px-2 py-0.5 text-[10px] font-semibold text-foreground">
-                                  {bill.trip_ids?.length || 0} trips
-                                </span>
-                              )}
-                            </div>
-                          </TableCell>
-                          <TableCell className="text-right font-bold text-xs">{inr(Number(bill.amount))}</TableCell>
-                          <TableCell className="text-right">
-                            <div className="flex items-center justify-end gap-1.5">
-                              <Button size="sm" variant="outline" className="h-7 text-xs px-2" onClick={() => openBillViewer(bill)}>
-                                <Pencil className="mr-1 h-3.5 w-3.5 text-primary" /> Edit / View Bill
-                              </Button>
-                              <Button size="sm" variant="outline" className="h-7 text-xs px-2" onClick={() => shareBill(bill)}>
-                                <MessageCircle className="mr-1 h-3.5 w-3.5 text-success" /> Share
-                              </Button>
-                              <Button size="sm" className="h-7 text-xs px-2.5" onClick={() => markBillPaid(bill.id)}>
-                                <BadgeCheck className="mr-1 h-3.5 w-3.5" /> Mark Paid &amp; Close
-                              </Button>
-                            </div>
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                    {pendingTripBills.length === 0 && (
-                      <TableRow>
-                        <TableCell colSpan={7} className="py-6 text-center text-xs text-muted-foreground">
-                          No pending trip bills.
-                        </TableCell>
-                      </TableRow>
-                    )}
-                  </TableBody>
-                </Table>
-              </div>
-            </CardContent>
-          </Card>
-        )}
-
-        {/* SECTION 3: CLOSED / PAID TRIP BILLS */}
-        {bataSection === "closed_bills" && (
-          <Card className="border-border shadow-sm">
-            <CardHeader className="pb-3 border-b space-y-3">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <CardTitle className="text-base font-bold flex items-center gap-2">
-                    <BadgeCheck className="h-4 w-4 text-success" />
-                    <span>Closed Trip Bills (Paid &amp; Settled)</span>
-                  </CardTitle>
-                  <CardDescription className="text-xs">
-                    Paid &amp; closed trip bills grouped date-wise or driver-wise, with weekly/monthly PDF reports.
-                  </CardDescription>
-                </div>
-                <Button size="sm" variant="outline" className="h-8 text-xs gap-1.5" onClick={downloadClosedBillsPdf}>
-                  <Printer className="h-3.5 w-3.5" /> Export Report (PDF)
-                </Button>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                  <span className="text-muted-foreground font-semibold mr-1">Period:</span>
-                  {(
-                    [
-                      ["all", "All"],
-                      ["week", "This Week"],
-                      ["month", "This Month"],
-                      ["last_month", "Last Month"],
-                    ] as const
-                  ).map(([val, label]) => (
-                    <button
-                      key={val}
-                      type="button"
-                      onClick={() => setClosedPeriod(val)}
-                      className={`rounded-md px-2.5 py-1 text-xs font-semibold border transition-colors ${
-                        closedPeriod === val
-                          ? "bg-primary text-primary-foreground border-primary"
-                          : "bg-card text-muted-foreground border-border hover:text-foreground"
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="flex items-center gap-1 rounded-md border bg-muted/40 p-1 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setClosedGroupBy("date")}
-                    className={`rounded px-2.5 py-1 text-xs font-semibold transition-all ${
-                      closedGroupBy === "date" ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    Date-wise
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setClosedGroupBy("driver")}
-                    className={`rounded px-2.5 py-1 text-xs font-semibold transition-all ${
-                      closedGroupBy === "driver" ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    Driver-wise
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between text-xs pt-1 border-t">
-                <span className="text-muted-foreground">{closedBills.length} closed bill(s)</span>
-                <span className="font-bold text-success">Total Paid: {inr(closedBillsTotal)}</span>
-              </div>
-            </CardHeader>
-
-            <CardContent className="p-4 space-y-4">
-              {closedBills.length === 0 ? (
-                <div className="py-8 text-center text-xs text-muted-foreground">
-                  No closed / paid trip bills match the selected filters.
-                </div>
-              ) : closedGroupBy === "date" ? (
-                closedBillsByDate.map((grp) => (
-                  <div key={grp.dateKey} className="rounded-lg border overflow-hidden">
-                    <div className="flex items-center justify-between bg-muted/50 px-3 py-2 border-b text-xs">
-                      <span className="font-bold flex items-center gap-1.5">
-                        <Calendar className="h-3.5 w-3.5 text-primary" /> {grp.label}
-                      </span>
-                      <span className="font-bold text-success">{grp.items.length} bill(s) · {inr(grp.total)}</span>
-                    </div>
-                    <Table>
-                      <TableBody>
-                        {grp.items.map((bill) => {
-                          const linkedTrips = rows.filter((t) => bill.trip_ids?.includes(t.id));
-                          return (
-                            <TableRow key={bill.id} className="text-xs">
-                              <TableCell className="font-bold text-primary w-28">{bill.bill_code}</TableCell>
-                              <TableCell className="font-medium">{bill.driver_name}</TableCell>
-                              <TableCell className="text-muted-foreground max-w-[220px]">
-                                <div className="truncate">{bill.note || "Trip bata settlement"}</div>
-                                {linkedTrips.length > 0 && (
-                                  <div className="flex flex-wrap gap-1 mt-0.5">
-                                    {linkedTrips.map((lt) => (
-                                      <span key={lt.id} className="rounded bg-primary/10 px-1 py-0.5 text-[10px] font-mono text-primary font-semibold">
-                                        {lt.trip_code}
-                                      </span>
-                                    ))}
-                                  </div>
-                                )}
-                              </TableCell>
-                              <TableCell className="text-right font-bold">{inr(Number(bill.amount))}</TableCell>
-                              <TableCell className="text-right w-40">
-                                <div className="flex items-center justify-end gap-1">
-                                  <Button size="sm" variant="outline" className="h-7 text-xs px-2" onClick={() => openBillViewer(bill)}>
-                                    <ImageIcon className="mr-1 h-3 w-3" /> Receipt
-                                  </Button>
-                                  <Button size="sm" variant="secondary" className="h-7 text-xs px-2" onClick={() => shareBill(bill, true)}>
-                                    <MessageCircle className="mr-1 h-3 w-3 text-success" /> Message
-                                  </Button>
-                                </div>
-                              </TableCell>
-                            </TableRow>
-                          );
-                        })}
-                      </TableBody>
-                    </Table>
-                  </div>
-                ))
-              ) : (
-                closedBillsByDriver.map((grp) => (
-                  <div key={grp.driverId} className="rounded-lg border overflow-hidden">
-                    <div className="flex items-center justify-between bg-muted/50 px-3 py-2 border-b text-xs">
-                      <span className="font-bold">{grp.driverName}</span>
-                      <span className="font-bold text-success">{grp.items.length} bill(s) · {inr(grp.total)}</span>
-                    </div>
-                    <Table>
-                      <TableBody>
-                        {grp.items.map((bill) => {
-                          const linkedTrips = rows.filter((t) => bill.trip_ids?.includes(t.id));
-                          return (
-                            <TableRow key={bill.id} className="text-xs">
-                              <TableCell className="font-bold text-primary w-28">{bill.bill_code}</TableCell>
-                              <TableCell className="text-muted-foreground whitespace-nowrap">{fmtDT(bill.paid_at || bill.created_at)}</TableCell>
-                              <TableCell className="text-muted-foreground max-w-[220px]">
-                                <div className="truncate">{bill.note || "Trip bata settlement"}</div>
-                                {linkedTrips.length > 0 && (
-                                  <div className="flex flex-wrap gap-1 mt-0.5">
-                                    {linkedTrips.map((lt) => (
-                                      <span key={lt.id} className="rounded bg-primary/10 px-1 py-0.5 text-[10px] font-mono text-primary font-semibold">
-                                        {lt.trip_code}
-                                      </span>
-                                    ))}
-                                  </div>
-                                )}
-                              </TableCell>
-                              <TableCell className="text-right font-bold">{inr(Number(bill.amount))}</TableCell>
-                              <TableCell className="text-right w-40">
-                                <div className="flex items-center justify-end gap-1">
-                                  <Button size="sm" variant="outline" className="h-7 text-xs px-2" onClick={() => openBillViewer(bill)}>
-                                    <ImageIcon className="mr-1 h-3 w-3" /> Receipt
-                                  </Button>
-                                  <Button size="sm" variant="secondary" className="h-7 text-xs px-2" onClick={() => shareBill(bill, true)}>
-                                    <MessageCircle className="mr-1 h-3 w-3 text-success" /> Message
-                                  </Button>
-                                </div>
-                              </TableCell>
-                            </TableRow>
-                          );
-                        })}
-                      </TableBody>
-                    </Table>
-                  </div>
-                ))
-              )}
-            </CardContent>
-          </Card>
-        )}
-
-        {/* SECTION 4: BATA INCLUDED IN CUSTOMER INVOICE */}
-        {bataSection === "included" && (
-          <Card className="border-border shadow-sm">
-            <CardHeader className="pb-3 border-b bg-card/40">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <CardTitle className="text-lg font-bold flex items-center gap-2">
-                    <span>Bata Included in Customer Invoice</span>
-                    <span className="rounded-full bg-primary/10 text-primary border border-primary/20 px-2 py-0.5 text-xs font-semibold">
-                      Customer Paid
-                    </span>
-                  </CardTitle>
-                  <CardDescription className="text-xs mt-1">
-                    Only trips where driver bata (&gt; ₹0) is included on the customer&apos;s bill.
-                  </CardDescription>
-                </div>
-                <div className="flex items-center gap-4 text-xs">
-                  <span>Total: <b className="text-primary">{inr(includedTotal)}</b></span>
-                  <span className="text-success font-medium">Settled: <b>{inr(includedSettled)}</b></span>
-                  <span className="text-destructive font-medium">Pending: <b>{inr(includedPending)}</b></span>
-                </div>
-              </div>
-            </CardHeader>
-
-            <CardContent className="p-0">
-              <div className="overflow-x-auto max-h-[520px] overflow-y-auto">
-                <Table>
-                  <TableHeader className="bg-muted/30 sticky top-0 z-10 backdrop-blur-sm">
-                    <TableRow>
-                      <TableHead className="w-10">
-                        <Checkbox
-                          aria-label="Select all unsettled included trips"
-                          checked={
-                            includedTrips.filter((t) => !t.driver_bata_settled && !alreadyBilledTripIds.has(t.id)).length > 0 &&
-                            includedTrips
-                              .filter((t) => !t.driver_bata_settled && !alreadyBilledTripIds.has(t.id))
-                              .every((t) => !!selectedTrips[t.id])
-                          }
-                          onCheckedChange={(checked) => {
-                            const next = { ...selectedTrips };
-                            includedTrips
-                              .filter((t) => !t.driver_bata_settled && !alreadyBilledTripIds.has(t.id))
-                              .forEach((t) => {
-                                if (checked) next[t.id] = true;
-                                else delete next[t.id];
-                              });
-                            setSelectedTrips(next);
-                          }}
-                        />
-                      </TableHead>
-                      <TableHead className="text-xs">Trip &amp; Date</TableHead>
-                      <TableHead className="text-xs">Driver &amp; Customer</TableHead>
-                      <TableHead className="text-xs">Trip Type &amp; Distance</TableHead>
-                      <TableHead className="text-right text-xs">Bata</TableHead>
-                      <TableHead className="text-right text-xs">Settlement</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {includedTrips.map((trip) => {
-                      const isBilled = alreadyBilledTripIds.has(trip.id);
-                      const isSettled = trip.driver_bata_settled;
-                      const tripType = trip.trip_type || "Outstation trip";
-                      const odo = trip.start_odometer != null && trip.end_odometer != null
-                        ? `${trip.start_odometer} ➔ ${trip.end_odometer} (${(Number(trip.end_odometer) - Number(trip.start_odometer)).toFixed(1)} km)`
-                        : `${trip.distance_km} km`;
-
-                      return (
-                        <TableRow key={trip.id} className="text-xs hover:bg-muted/40">
-                          <TableCell>
-                            <Checkbox
-                              aria-label={`Select ${trip.trip_code}`}
-                              checked={!!selectedTrips[trip.id]}
-                              disabled={isSettled || isBilled}
-                              onCheckedChange={(checked) =>
-                                setSelectedTrips((curr) => ({ ...curr, [trip.id]: checked === true }))
-                              }
-                            />
-                          </TableCell>
-                          <TableCell className="space-y-0.5">
-                            <Link className="font-bold underline text-primary block" to="/invoice/$tripId" params={{ tripId: trip.id }}>
-                              {trip.trip_code}
-                            </Link>
-                            <span className="text-[11px] text-muted-foreground block whitespace-nowrap">
-                              {fmtDT(trip.end_time || trip.created_at)}
-                            </span>
-                          </TableCell>
-                          <TableCell className="space-y-0.5">
-                            <div className="font-semibold">{trip.driver_name || "Driver"}</div>
-                            <div className="text-[11px] text-muted-foreground">{trip.customer_name}</div>
-                          </TableCell>
-                          <TableCell className="space-y-0.5">
-                            <span className="inline-block rounded-full border border-border bg-card px-2 py-0.5 text-[10px] font-semibold text-foreground">{tripType}</span>
-                            <div className="text-[11px] text-muted-foreground font-mono">{odo}</div>
-                          </TableCell>
-                          <TableCell className="text-right font-bold text-xs whitespace-nowrap">
-                            {inr(Number(trip.driver_bata || 0))}
-                          </TableCell>
-                          <TableCell className="text-right">
-                            <div className="inline-flex items-center gap-2">
-                              <span className={`inline-flex items-center gap-1 text-[11px] font-semibold ${trip.driver_bata_settled ? "text-success" : "text-destructive"}`}>
-                                {trip.driver_bata_settled ? (
-                                  <>
-                                    <BadgeCheck className="h-3.5 w-3.5" /> Settled
-                                  </>
-                                ) : (
-                                  <>
-                                    <Clock3 className="h-3.5 w-3.5" /> Pending
-                                  </>
-                                )}
-                              </span>
-                              {trip.driver_bata_settled ? (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  className="h-7 text-[11px] px-2.5 text-destructive border-destructive/40 hover:bg-destructive/10"
-                                  disabled={saving === trip.id}
-                                  onClick={() => {
-                                    setVoidTrip(trip);
-                                    setVoidReason("");
-                                  }}
-                                >
-                                  Void
-                                </Button>
-                              ) : (
-                                <Button
-                                  size="sm"
-                                  variant="secondary"
-                                  className="h-7 text-[11px] px-2.5"
-                                  disabled={saving === trip.id}
-                                  onClick={() => setSettled(trip.id, true)}
-                                >
-                                  Mark settled
-                                </Button>
-                              )}
-                            </div>
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                    {includedTrips.length === 0 && (
-                      <TableRow>
-                        <TableCell colSpan={6} className="py-10 text-center text-xs text-muted-foreground">
-                          No trips found with invoice-included driver bata.
-                        </TableCell>
-                      </TableRow>
-                    )}
-                  </TableBody>
-                </Table>
-              </div>
-            </CardContent>
-          </Card>
-        )}
-
-        {/* SECTION 5: DIRECT PAYOUT ONLY (EXTRA INCENTIVE / BONUS — NO TRIP BILLS) */}
-        {bataSection === "direct_payout" && (
-          <div className="space-y-4">
-          <Card className="border-border shadow-sm">
-            <CardHeader className="pb-3">
-              <CardTitle className="text-base font-bold">Extra Direct Payout (Incentive / Bonus)</CardTitle>
-              <CardDescription className="text-xs">
-                Use only when paying extra amounts outside of trips (incentives, festival bonus, etc.). Trip bills are managed in &quot;Bata Excluded &amp; Trip Bills&quot;.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                {selectedDriverId === "all" && (
+          {/* SECTION 1: BATA EXCLUDED / NOT INCLUDED */}
+          {bataSection === "excluded" && (
+            <Card className="border-border shadow-sm">
+              <CardHeader className="pb-3 border-b bg-card/40">
+                <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
-                    <Label className="text-xs">Driver</Label>
-                    <select
-                      className="mt-1 w-full h-9 rounded-md border text-xs px-2.5 bg-background"
-                      value={quickDirectDriverId}
-                      onChange={(e) => setQuickDirectDriverId(e.target.value)}
-                    >
-                      <option value="">Select driver</option>
-                      {driverSummaries.map((d) => (
-                        <option key={d.driverId} value={d.driverId}>{d.name}</option>
-                      ))}
-                    </select>
+                    <CardTitle className="text-lg font-bold flex items-center gap-2">
+                      <span>Bata Excluded / Not Included in Customer Bill</span>
+                      <span className="rounded-full bg-accent text-accent-foreground border px-2 py-0.5 text-xs font-semibold">
+                        Company Payout
+                      </span>
+                    </CardTitle>
+                    <CardDescription className="text-xs mt-1">
+                      All trips where driver bata was excluded or ₹0. Enter/fix the bata amount in the row, select trips, and click Create Bill &amp; Settle.
+                    </CardDescription>
                   </div>
-                )}
-                <div>
-                  <Label className="text-xs">Amount (₹)</Label>
-                  <Input
-                    type="number"
-                    min={0}
-                    placeholder="Amount ₹"
-                    className="mt-1 h-9 text-xs"
-                    value={quickDirectAmount}
-                    onChange={(e) => setQuickDirectAmount(e.target.value)}
-                  />
+                  <div className="flex flex-wrap items-center gap-4 text-xs">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer text-muted-foreground">
+                      <Checkbox checked={showSettledExcluded} onCheckedChange={(v) => setShowSettledExcluded(v === true)} />
+                      <span>Show settled</span>
+                    </label>
+                    <span>Total: <b className="text-foreground">{inr(excludedTotal)}</b></span>
+                    <span className="text-success font-medium">Settled: <b>{inr(excludedSettled)}</b></span>
+                    <span className="text-destructive font-medium">Pending: <b>{inr(excludedPending)}</b></span>
+                  </div>
                 </div>
-                <div className={selectedDriverId === "all" ? "sm:col-span-2" : "sm:col-span-3"}>
-                  <Label className="text-xs">Note / Reason</Label>
-                  <div className="mt-1 flex gap-2">
-                    <Input
-                      placeholder="Note (e.g. Incentive / Day bata)"
-                      className="h-9 text-xs flex-1"
-                      value={quickDirectNote}
-                      onChange={(e) => setQuickDirectNote(e.target.value)}
-                    />
-                    <Button size="sm" className="h-9 text-xs shrink-0" onClick={handleQuickDirectBill}>
-                      <Plus className="h-3.5 w-3.5 mr-1" /> Create Bill
+              </CardHeader>
+
+              <CardContent className="p-0">
+                <div className="overflow-x-auto max-h-[520px] overflow-y-auto">
+                  <Table>
+                    <TableHeader className="bg-muted/30 sticky top-0 z-10 backdrop-blur-sm">
+                      <TableRow>
+                        <TableHead className="w-10">
+                          <Checkbox
+                            aria-label="Select all unbilled excluded trips"
+                            checked={
+                              excludedTrips.filter((t) => !t.driver_bata_settled && !alreadyBilledTripIds.has(t.id)).length > 0 &&
+                              excludedTrips
+                                .filter((t) => !t.driver_bata_settled && !alreadyBilledTripIds.has(t.id))
+                                .every((t) => !!selectedTrips[t.id])
+                            }
+                            onCheckedChange={(checked) => {
+                              const next = { ...selectedTrips };
+                              excludedTrips
+                                .filter((t) => !t.driver_bata_settled && !alreadyBilledTripIds.has(t.id))
+                                .forEach((t) => {
+                                  if (checked) next[t.id] = true;
+                                  else delete next[t.id];
+                                });
+                              setSelectedTrips(next);
+                            }}
+                          />
+                        </TableHead>
+                        <TableHead className="text-xs">Trip &amp; Date</TableHead>
+                        <TableHead className="text-xs">Driver &amp; Customer</TableHead>
+                        <TableHead className="text-xs">Trip Type &amp; Distance</TableHead>
+                        <TableHead className="text-right text-xs">Fix Bata (₹)</TableHead>
+                        <TableHead className="text-right text-xs">Status</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {excludedTrips.map((trip) => {
+                        const isBilled = alreadyBilledTripIds.has(trip.id);
+                        const isSettled = trip.driver_bata_settled;
+                        const tripType = trip.trip_type || "Outstation trip";
+                        const odo = trip.start_odometer != null && trip.end_odometer != null
+                          ? `${trip.start_odometer} ➔ ${trip.end_odometer} (${(Number(trip.end_odometer) - Number(trip.start_odometer)).toFixed(1)} km)`
+                          : `${trip.distance_km} km`;
+
+                        return (
+                          <TableRow key={trip.id} className="text-xs hover:bg-muted/40">
+                            <TableCell>
+                              <Checkbox
+                                aria-label={`Select ${trip.trip_code}`}
+                                checked={!!selectedTrips[trip.id]}
+                                disabled={isSettled || isBilled}
+                                onCheckedChange={(checked) =>
+                                  setSelectedTrips((curr) => ({ ...curr, [trip.id]: checked === true }))
+                                }
+                              />
+                            </TableCell>
+                            <TableCell className="space-y-0.5">
+                              <Link className="font-bold underline text-primary block" to="/invoice/$tripId" params={{ tripId: trip.id }}>
+                                {trip.trip_code}
+                              </Link>
+                              <span className="text-[11px] text-muted-foreground block whitespace-nowrap">
+                                {fmtDT(trip.end_time || trip.created_at)}
+                              </span>
+                            </TableCell>
+                            <TableCell className="space-y-0.5">
+                              <div className="font-semibold">{trip.driver_name || "Driver"}</div>
+                              <div className="text-[11px] text-muted-foreground">{trip.customer_name}</div>
+                            </TableCell>
+                            <TableCell className="space-y-0.5">
+                              <span className="inline-block rounded-full border border-border bg-card px-2 py-0.5 text-[10px] font-semibold text-foreground">{tripType}</span>
+                              <div className="text-[11px] text-muted-foreground font-mono">{odo}</div>
+                            </TableCell>
+                            <TableCell className="text-right font-bold text-xs whitespace-nowrap">
+                              {!isSettled && !isBilled ? (
+                                <div className="inline-flex items-center justify-end gap-1">
+                                  <span className="text-muted-foreground">₹</span>
+                                  <Input
+                                    type="number"
+                                    min={0}
+                                    step="10"
+                                    className="w-24 h-8 text-right text-xs font-bold bg-background"
+                                    value={bataDrafts[trip.id] ?? String(Number(trip.driver_bata || 0))}
+                                    disabled={saving === trip.id}
+                                    onChange={(e) => {
+                                      setBataDrafts((curr) => ({ ...curr, [trip.id]: e.target.value }));
+                                    }}
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter") {
+                                        const nextVal = getTripBata(trip);
+                                        if (nextVal !== Number(trip.driver_bata || 0)) {
+                                          updateTripBata(trip.id, nextVal);
+                                        }
+                                      }
+                                    }}
+                                  />
+                                  {bataDrafts[trip.id] !== undefined && getTripBata(trip) !== Number(trip.driver_bata || 0) && (
+                                    <Button
+                                      type="button"
+                                      size="icon"
+                                      variant="outline"
+                                      className="h-8 w-8 shrink-0 text-primary border-primary/40"
+                                      title="Save bata amount"
+                                      disabled={saving === trip.id}
+                                      onClick={() => updateTripBata(trip.id, getTripBata(trip))}
+                                    >
+                                      <Save className="h-3.5 w-3.5" />
+                                    </Button>
+                                  )}
+                                </div>
+                              ) : (
+                                inr(Number(trip.driver_bata || 0))
+                              )}
+                            </TableCell>
+                            <TableCell className="text-right">
+                              {isSettled ? (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-semibold text-success">
+                                  <BadgeCheck className="h-3.5 w-3.5" /> Settled
+                                </span>
+                              ) : isBilled ? (
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-semibold text-muted-foreground">In Bill</span>
+                                  {(() => {
+                                    const bill = allBills.find((b) => b.trip_ids?.includes(trip.id));
+                                    return bill ? (
+                                      <Button size="sm" variant="outline" className="h-6 text-[10px] px-2" onClick={() => openBillViewer(bill)}>
+                                        <Pencil className="mr-1 h-3 w-3" /> Edit
+                                      </Button>
+                                    ) : null;
+                                  })()}
+                                </div>
+                              ) : (
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-destructive/10 px-2 py-0.5 text-[11px] font-semibold text-destructive">
+                                    <Clock3 className="h-3.5 w-3.5" /> Unpaid
+                                  </span>
+                                  <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    className="h-6 text-[10px] px-2"
+                                    disabled={saving === trip.id}
+                                    onClick={() => settleSingleExcludedTrip(trip)}
+                                  >
+                                    Settle
+                                  </Button>
+                                </div>
+                              )}
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                      {excludedTrips.length === 0 && (
+                        <TableRow>
+                          <TableCell colSpan={6} className="py-10 text-center text-xs text-muted-foreground">
+                            No trips found with excluded or zero driver bata.
+                          </TableCell>
+                        </TableRow>
+                      )}
+                    </TableBody>
+                  </Table>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 p-4 border-t bg-muted/15">
+                  <div className="text-sm">
+                    Selected: <b>{selectedCombinedTrips.length}</b> trip(s) · Total Payout: <b className="text-primary">{inr(selectedCombinedAmount)}</b>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={selectedCombinedTrips.length === 0}
+                      onClick={() => createTripBillFromSelected(false)}
+                      className="text-xs h-9 px-3"
+                    >
+                      Create Trip Bill (Pending)
+                    </Button>
+                    <Button
+                      size="sm"
+                      disabled={selectedCombinedTrips.length === 0}
+                      onClick={() => createTripBillFromSelected(true)}
+                      className="text-xs h-9 px-4 gap-1.5"
+                    >
+                      <BadgeCheck className="h-4 w-4" /> Settle &amp; Mark as Paid
                     </Button>
                   </div>
                 </div>
-              </div>
-            </CardContent>
-          </Card>
+              </CardContent>
+            </Card>
+          )}
 
-          {/* Direct Bonus / Incentive Payouts Only (trip_ids.length === 0) */}
-          <Card className="border-border shadow-sm">
-            <CardHeader className="pb-3 border-b space-y-3">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <CardTitle className="text-base font-bold">Direct Payout History (Incentive / Bonus Only)</CardTitle>
-                  <CardDescription className="text-xs">
-                    Extra non-trip payouts filtered by driver, date range, period &amp; status
-                  </CardDescription>
+          {/* SECTION 2: PENDING TRIP BILLS */}
+          {bataSection === "pending_bills" && (
+            <Card className="border-border shadow-sm">
+              <CardHeader className="pb-3 border-b">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <CardTitle className="text-base font-bold">Pending Trip Bills</CardTitle>
+                    <CardDescription className="text-xs">Trip settlement bills awaiting payment — mark settled &amp; paid to move to Closed Bills</CardDescription>
+                  </div>
+                  <span className="text-xs font-semibold text-destructive">{pendingTripBills.length} pending</span>
                 </div>
-                <Button size="sm" variant="outline" className="h-8 text-xs gap-1.5" onClick={downloadDirectPayoutsPdf}>
-                  <Printer className="h-3.5 w-3.5" /> Export Report (PDF)
-                </Button>
-              </div>
+              </CardHeader>
+              <CardContent className="p-0">
+                <div className="overflow-x-auto">
+                  <Table>
+                    <TableHeader className="bg-muted/30">
+                      <TableRow>
+                        <TableHead className="text-xs font-semibold">Bill Code</TableHead>
+                        <TableHead className="text-xs font-semibold">Driver</TableHead>
+                        <TableHead className="text-xs font-semibold">Date</TableHead>
+                        <TableHead className="text-xs font-semibold">Details</TableHead>
+                        <TableHead className="text-xs font-semibold">Trips</TableHead>
+                        <TableHead className="text-xs font-semibold text-right">Amount</TableHead>
+                        <TableHead className="text-xs font-semibold text-right">Actions</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {pendingTripBills.map((bill) => {
+                        const linkedTrips = rows.filter((t) => bill.trip_ids?.includes(t.id));
+                        return (
+                          <TableRow key={bill.id} className="text-xs">
+                            <TableCell className="font-bold text-primary">{bill.bill_code}</TableCell>
+                            <TableCell className="font-medium">{bill.driver_name}</TableCell>
+                            <TableCell className="whitespace-nowrap text-muted-foreground">{fmtDT(bill.created_at)}</TableCell>
+                            <TableCell className="max-w-[200px] truncate">{bill.note || "Trip bata settlement"}</TableCell>
+                            <TableCell>
+                              <div className="flex flex-wrap gap-1 max-w-[180px]">
+                                {linkedTrips.length > 0 ? linkedTrips.map((lt) => (
+                                  <span key={lt.id} className="inline-block rounded border border-primary/30 bg-primary/5 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-primary">
+                                    {lt.trip_code}
+                                  </span>
+                                )) : (
+                                  <span className="inline-block rounded-full border border-border bg-card px-2 py-0.5 text-[10px] font-semibold text-foreground">
+                                    {bill.trip_ids?.length || 0} trips
+                                  </span>
+                                )}
+                              </div>
+                            </TableCell>
+                            <TableCell className="text-right font-bold text-xs">{inr(Number(bill.amount))}</TableCell>
+                            <TableCell className="text-right">
+                              <div className="flex items-center justify-end gap-1.5">
+                                <Button size="sm" variant="outline" className="h-7 text-xs px-2" onClick={() => openBillViewer(bill)}>
+                                  <Pencil className="mr-1 h-3.5 w-3.5 text-primary" /> Edit / View Bill
+                                </Button>
+                                <Button size="sm" variant="outline" className="h-7 text-xs px-2" onClick={() => shareBill(bill)}>
+                                  <MessageCircle className="mr-1 h-3.5 w-3.5 text-success" /> Share
+                                </Button>
+                                <Button size="sm" className="h-7 text-xs px-2.5" onClick={() => markBillPaid(bill.id)}>
+                                  <BadgeCheck className="mr-1 h-3.5 w-3.5" /> Mark Paid &amp; Close
+                                </Button>
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                      {pendingTripBills.length === 0 && (
+                        <TableRow>
+                          <TableCell colSpan={7} className="py-6 text-center text-xs text-muted-foreground">
+                            No pending trip bills.
+                          </TableCell>
+                        </TableRow>
+                      )}
+                    </TableBody>
+                  </Table>
+                </div>
+              </CardContent>
+            </Card>
+          )}
 
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                  <span className="text-muted-foreground font-semibold mr-1">Period:</span>
-                  {(
-                    [
-                      ["all", "All"],
-                      ["week", "This Week"],
-                      ["month", "This Month"],
-                      ["last_month", "Last Month"],
-                    ] as const
-                  ).map(([val, label]) => (
-                    <button
-                      key={val}
-                      type="button"
-                      onClick={() => setDirectPeriod(val)}
-                      className={`rounded-md px-2.5 py-1 text-xs font-semibold border transition-colors ${
-                        directPeriod === val
+          {/* SECTION 3: CLOSED / PAID TRIP BILLS */}
+          {bataSection === "closed_bills" && (
+            <Card className="border-border shadow-sm">
+              <CardHeader className="pb-3 border-b space-y-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <CardTitle className="text-base font-bold flex items-center gap-2">
+                      <BadgeCheck className="h-4 w-4 text-success" />
+                      <span>Closed Trip Bills (Paid &amp; Settled)</span>
+                    </CardTitle>
+                    <CardDescription className="text-xs">
+                      Paid &amp; closed trip bills grouped date-wise or driver-wise, with weekly/monthly PDF reports.
+                    </CardDescription>
+                  </div>
+                  <Button size="sm" variant="outline" className="h-8 text-xs gap-1.5" onClick={downloadClosedBillsPdf}>
+                    <Printer className="h-3.5 w-3.5" /> Export Report (PDF)
+                  </Button>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                    <span className="text-muted-foreground font-semibold mr-1">Period:</span>
+                    {(
+                      [
+                        ["all", "All"],
+                        ["week", "This Week"],
+                        ["month", "This Month"],
+                        ["last_month", "Last Month"],
+                      ] as const
+                    ).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => setClosedPeriod(val)}
+                        className={`rounded-md px-2.5 py-1 text-xs font-semibold border transition-colors ${closedPeriod === val
                           ? "bg-primary text-primary-foreground border-primary"
                           : "bg-card text-muted-foreground border-border hover:text-foreground"
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="flex items-center gap-1 rounded-md border bg-muted/40 p-1 text-xs">
-                  {(
-                    [
-                      ["all", "All"],
-                      ["paid", "Paid"],
-                      ["pending", "Pending"],
-                    ] as const
-                  ).map(([val, label]) => (
-                    <button
-                      key={val}
-                      type="button"
-                      onClick={() => setDirectStatusFilter(val)}
-                      className={`rounded px-2.5 py-1 text-xs font-semibold transition-all ${
-                        directStatusFilter === val ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1 border-t">
-                <span className="font-semibold text-muted-foreground">{directBills.length} direct bill(s)</span>
-                <div className="flex items-center gap-4">
-                  <span className="text-success font-medium">Paid: <b>{inr(directSettled)}</b></span>
-                  <span className="text-destructive font-medium">Pending: <b>{inr(directEarned - directSettled)}</b></span>
-                  <span className="font-bold text-foreground">Total: {inr(directEarned)}</span>
-                </div>
-              </div>
-            </CardHeader>
-            <CardContent className="p-0">
-              <div className="overflow-x-auto">
-                <Table>
-                  <TableHeader className="bg-muted/30">
-                    <TableRow>
-                      <TableHead className="text-xs font-semibold">Bill Code</TableHead>
-                      <TableHead className="text-xs font-semibold">Driver</TableHead>
-                      <TableHead className="text-xs font-semibold">Date</TableHead>
-                      <TableHead className="text-xs font-semibold">Reason / Note</TableHead>
-                      <TableHead className="text-xs font-semibold text-right">Amount</TableHead>
-                      <TableHead className="text-xs font-semibold">Status</TableHead>
-                      <TableHead className="text-xs font-semibold text-right">Actions</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {directBills.map((bill) => (
-                      <TableRow key={bill.id} className="text-xs">
-                        <TableCell className="font-bold text-primary">{bill.bill_code}</TableCell>
-                        <TableCell className="font-medium">{bill.driver_name}</TableCell>
-                        <TableCell className="whitespace-nowrap text-muted-foreground">{fmtDT(bill.created_at)}</TableCell>
-                        <TableCell className="max-w-[220px] truncate">{bill.note || "Direct incentive / bonus"}</TableCell>
-                        <TableCell className="text-right font-bold text-xs">{inr(Number(bill.amount))}</TableCell>
-                        <TableCell>
-                          <span className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${bill.status === "paid" ? "bg-success/15 text-success" : "bg-accent text-accent-foreground"}`}>
-                            {bill.status}
-                          </span>
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <div className="flex items-center justify-end gap-1.5">
-                            <Button size="sm" variant="outline" className="h-7 text-xs px-2" onClick={() => openBillViewer(bill)}>
-                              <ImageIcon className="mr-1 h-3.5 w-3.5 text-primary" /> Bill / Edit
-                            </Button>
-                            <Button size="sm" variant="outline" className="h-7 text-xs px-2" onClick={() => shareBill(bill)}>
-                              <MessageCircle className="mr-1 h-3.5 w-3.5 text-success" /> Share
-                            </Button>
-                            {bill.status === "pending" ? (
-                              <Button size="sm" className="h-7 text-xs px-2.5" onClick={() => markBillPaid(bill.id)}>
-                                Mark Paid
-                              </Button>
-                            ) : (
-                              <Button size="sm" variant="secondary" className="h-7 text-xs px-2" onClick={() => shareBill(bill, true)}>
-                                Receipt
-                              </Button>
-                            )}
-                          </div>
-                        </TableCell>
-                      </TableRow>
+                          }`}
+                      >
+                        {label}
+                      </button>
                     ))}
-                    {directBills.length === 0 && (
+                  </div>
+
+                  <div className="flex items-center gap-1 rounded-md border bg-muted/40 p-1 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setClosedGroupBy("date")}
+                      className={`rounded px-2.5 py-1 text-xs font-semibold transition-all ${closedGroupBy === "date" ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+                        }`}
+                    >
+                      Date-wise
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setClosedGroupBy("driver")}
+                      className={`rounded px-2.5 py-1 text-xs font-semibold transition-all ${closedGroupBy === "driver" ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+                        }`}
+                    >
+                      Driver-wise
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between text-xs pt-1 border-t">
+                  <span className="text-muted-foreground">{closedBills.length} closed bill(s)</span>
+                  <span className="font-bold text-success">Total Paid: {inr(closedBillsTotal)}</span>
+                </div>
+              </CardHeader>
+
+              <CardContent className="p-4 space-y-4">
+                {closedBills.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-muted-foreground">
+                    No closed / paid trip bills match the selected filters.
+                  </div>
+                ) : closedGroupBy === "date" ? (
+                  closedBillsByDate.map((grp) => (
+                    <div key={grp.dateKey} className="rounded-lg border overflow-hidden">
+                      <div className="flex items-center justify-between bg-muted/50 px-3 py-2 border-b text-xs">
+                        <span className="font-bold flex items-center gap-1.5">
+                          <Calendar className="h-3.5 w-3.5 text-primary" /> {grp.label}
+                        </span>
+                        <span className="font-bold text-success">{grp.items.length} bill(s) · {inr(grp.total)}</span>
+                      </div>
+                      <Table>
+                        <TableBody>
+                          {grp.items.map((bill) => {
+                            const linkedTrips = rows.filter((t) => bill.trip_ids?.includes(t.id));
+                            return (
+                              <TableRow key={bill.id} className="text-xs">
+                                <TableCell className="font-bold text-primary w-28">{bill.bill_code}</TableCell>
+                                <TableCell className="font-medium">{bill.driver_name}</TableCell>
+                                <TableCell className="text-muted-foreground max-w-[220px]">
+                                  <div className="truncate">{bill.note || "Trip bata settlement"}</div>
+                                  {linkedTrips.length > 0 && (
+                                    <div className="flex flex-wrap gap-1 mt-0.5">
+                                      {linkedTrips.map((lt) => (
+                                        <span key={lt.id} className="rounded bg-primary/10 px-1 py-0.5 text-[10px] font-mono text-primary font-semibold">
+                                          {lt.trip_code}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+                                </TableCell>
+                                <TableCell className="text-right font-bold">{inr(Number(bill.amount))}</TableCell>
+                                <TableCell className="text-right w-40">
+                                  <div className="flex items-center justify-end gap-1">
+                                    <Button size="sm" variant="outline" className="h-7 text-xs px-2" onClick={() => openBillViewer(bill)}>
+                                      <ImageIcon className="mr-1 h-3 w-3" /> Receipt
+                                    </Button>
+                                    <Button size="sm" variant="secondary" className="h-7 text-xs px-2" onClick={() => shareBill(bill, true)}>
+                                      <MessageCircle className="mr-1 h-3 w-3 text-success" /> Message
+                                    </Button>
+                                  </div>
+                                </TableCell>
+                              </TableRow>
+                            );
+                          })}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  ))
+                ) : (
+                  closedBillsByDriver.map((grp) => (
+                    <div key={grp.driverId} className="rounded-lg border overflow-hidden">
+                      <div className="flex items-center justify-between bg-muted/50 px-3 py-2 border-b text-xs">
+                        <span className="font-bold">{grp.driverName}</span>
+                        <span className="font-bold text-success">{grp.items.length} bill(s) · {inr(grp.total)}</span>
+                      </div>
+                      <Table>
+                        <TableBody>
+                          {grp.items.map((bill) => {
+                            const linkedTrips = rows.filter((t) => bill.trip_ids?.includes(t.id));
+                            return (
+                              <TableRow key={bill.id} className="text-xs">
+                                <TableCell className="font-bold text-primary w-28">{bill.bill_code}</TableCell>
+                                <TableCell className="text-muted-foreground whitespace-nowrap">{fmtDT(bill.paid_at || bill.created_at)}</TableCell>
+                                <TableCell className="text-muted-foreground max-w-[220px]">
+                                  <div className="truncate">{bill.note || "Trip bata settlement"}</div>
+                                  {linkedTrips.length > 0 && (
+                                    <div className="flex flex-wrap gap-1 mt-0.5">
+                                      {linkedTrips.map((lt) => (
+                                        <span key={lt.id} className="rounded bg-primary/10 px-1 py-0.5 text-[10px] font-mono text-primary font-semibold">
+                                          {lt.trip_code}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+                                </TableCell>
+                                <TableCell className="text-right font-bold">{inr(Number(bill.amount))}</TableCell>
+                                <TableCell className="text-right w-40">
+                                  <div className="flex items-center justify-end gap-1">
+                                    <Button size="sm" variant="outline" className="h-7 text-xs px-2" onClick={() => openBillViewer(bill)}>
+                                      <ImageIcon className="mr-1 h-3 w-3" /> Receipt
+                                    </Button>
+                                    <Button size="sm" variant="secondary" className="h-7 text-xs px-2" onClick={() => shareBill(bill, true)}>
+                                      <MessageCircle className="mr-1 h-3 w-3 text-success" /> Message
+                                    </Button>
+                                  </div>
+                                </TableCell>
+                              </TableRow>
+                            );
+                          })}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  ))
+                )}
+              </CardContent>
+            </Card>
+          )}
+
+          {/* SECTION 4: BATA INCLUDED IN CUSTOMER INVOICE */}
+          {bataSection === "included" && (
+            <Card className="border-border shadow-sm">
+              <CardHeader className="pb-3 border-b bg-card/40">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <CardTitle className="text-lg font-bold flex items-center gap-2">
+                      <span>Bata Included in Customer Invoice</span>
+                      <span className="rounded-full bg-primary/10 text-primary border border-primary/20 px-2 py-0.5 text-xs font-semibold">
+                        Customer Paid
+                      </span>
+                    </CardTitle>
+                    <CardDescription className="text-xs mt-1">
+                      Only trips where driver bata (&gt; ₹0) is included on the customer&apos;s bill.
+                    </CardDescription>
+                  </div>
+                  <div className="flex items-center gap-4 text-xs">
+                    <span>Total: <b className="text-primary">{inr(includedTotal)}</b></span>
+                    <span className="text-success font-medium">Settled: <b>{inr(includedSettled)}</b></span>
+                    <span className="text-destructive font-medium">Pending: <b>{inr(includedPending)}</b></span>
+                  </div>
+                </div>
+              </CardHeader>
+
+              <CardContent className="p-0">
+                <div className="overflow-x-auto max-h-[520px] overflow-y-auto">
+                  <Table>
+                    <TableHeader className="bg-muted/30 sticky top-0 z-10 backdrop-blur-sm">
                       <TableRow>
-                        <TableCell colSpan={7} className="py-8 text-center text-xs text-muted-foreground">
-                          No extra direct payouts recorded yet.
-                        </TableCell>
+                        <TableHead className="w-10">
+                          <Checkbox
+                            aria-label="Select all unsettled included trips"
+                            checked={
+                              includedTrips.filter((t) => !t.driver_bata_settled && !alreadyBilledTripIds.has(t.id)).length > 0 &&
+                              includedTrips
+                                .filter((t) => !t.driver_bata_settled && !alreadyBilledTripIds.has(t.id))
+                                .every((t) => !!selectedTrips[t.id])
+                            }
+                            onCheckedChange={(checked) => {
+                              const next = { ...selectedTrips };
+                              includedTrips
+                                .filter((t) => !t.driver_bata_settled && !alreadyBilledTripIds.has(t.id))
+                                .forEach((t) => {
+                                  if (checked) next[t.id] = true;
+                                  else delete next[t.id];
+                                });
+                              setSelectedTrips(next);
+                            }}
+                          />
+                        </TableHead>
+                        <TableHead className="text-xs">Trip &amp; Date</TableHead>
+                        <TableHead className="text-xs">Driver &amp; Customer</TableHead>
+                        <TableHead className="text-xs">Trip Type &amp; Distance</TableHead>
+                        <TableHead className="text-right text-xs">Bata</TableHead>
+                        <TableHead className="text-right text-xs">Settlement</TableHead>
                       </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {includedTrips.map((trip) => {
+                        const isBilled = alreadyBilledTripIds.has(trip.id);
+                        const isSettled = trip.driver_bata_settled;
+                        const tripType = trip.trip_type || "Outstation trip";
+                        const odo = trip.start_odometer != null && trip.end_odometer != null
+                          ? `${trip.start_odometer} ➔ ${trip.end_odometer} (${(Number(trip.end_odometer) - Number(trip.start_odometer)).toFixed(1)} km)`
+                          : `${trip.distance_km} km`;
+
+                        return (
+                          <TableRow key={trip.id} className="text-xs hover:bg-muted/40">
+                            <TableCell>
+                              <Checkbox
+                                aria-label={`Select ${trip.trip_code}`}
+                                checked={!!selectedTrips[trip.id]}
+                                disabled={isSettled || isBilled}
+                                onCheckedChange={(checked) =>
+                                  setSelectedTrips((curr) => ({ ...curr, [trip.id]: checked === true }))
+                                }
+                              />
+                            </TableCell>
+                            <TableCell className="space-y-0.5">
+                              <Link className="font-bold underline text-primary block" to="/invoice/$tripId" params={{ tripId: trip.id }}>
+                                {trip.trip_code}
+                              </Link>
+                              <span className="text-[11px] text-muted-foreground block whitespace-nowrap">
+                                {fmtDT(trip.end_time || trip.created_at)}
+                              </span>
+                            </TableCell>
+                            <TableCell className="space-y-0.5">
+                              <div className="font-semibold">{trip.driver_name || "Driver"}</div>
+                              <div className="text-[11px] text-muted-foreground">{trip.customer_name}</div>
+                            </TableCell>
+                            <TableCell className="space-y-0.5">
+                              <span className="inline-block rounded-full border border-border bg-card px-2 py-0.5 text-[10px] font-semibold text-foreground">{tripType}</span>
+                              <div className="text-[11px] text-muted-foreground font-mono">{odo}</div>
+                            </TableCell>
+                            <TableCell className="text-right font-bold text-xs whitespace-nowrap">
+                              {inr(Number(trip.driver_bata || 0))}
+                            </TableCell>
+                            <TableCell className="text-right">
+                              <div className="inline-flex items-center gap-2">
+                                <span className={`inline-flex items-center gap-1 text-[11px] font-semibold ${trip.driver_bata_settled ? "text-success" : "text-destructive"}`}>
+                                  {trip.driver_bata_settled ? (
+                                    <>
+                                      <BadgeCheck className="h-3.5 w-3.5" /> Settled
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Clock3 className="h-3.5 w-3.5" /> Pending
+                                    </>
+                                  )}
+                                </span>
+                                {trip.driver_bata_settled ? (
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 text-[11px] px-2.5 text-destructive border-destructive/40 hover:bg-destructive/10"
+                                    disabled={saving === trip.id}
+                                    onClick={() => {
+                                      setVoidTrip(trip);
+                                      setVoidReason("");
+                                    }}
+                                  >
+                                    Void
+                                  </Button>
+                                ) : (
+                                  <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    className="h-7 text-[11px] px-2.5"
+                                    disabled={saving === trip.id}
+                                    onClick={() => setSettled(trip.id, true)}
+                                  >
+                                    Mark settled
+                                  </Button>
+                                )}
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                      {includedTrips.length === 0 && (
+                        <TableRow>
+                          <TableCell colSpan={6} className="py-10 text-center text-xs text-muted-foreground">
+                            No trips found with invoice-included driver bata.
+                          </TableCell>
+                        </TableRow>
+                      )}
+                    </TableBody>
+                  </Table>
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          {/* SECTION 5: DIRECT PAYOUT ONLY (EXTRA INCENTIVE / BONUS — NO TRIP BILLS) */}
+          {bataSection === "direct_payout" && (
+            <div className="space-y-4">
+              <Card className="border-border shadow-sm">
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base font-bold">Extra Direct Payout (Incentive / Bonus)</CardTitle>
+                  <CardDescription className="text-xs">
+                    Use only when paying extra amounts outside of trips (incentives, festival bonus, etc.). Trip bills are managed in &quot;Bata Excluded &amp; Trip Bills&quot;.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                    {selectedDriverId === "all" && (
+                      <div>
+                        <Label className="text-xs">Driver</Label>
+                        <select
+                          className="mt-1 w-full h-9 rounded-md border text-xs px-2.5 bg-background"
+                          value={quickDirectDriverId}
+                          onChange={(e) => setQuickDirectDriverId(e.target.value)}
+                        >
+                          <option value="">Select driver</option>
+                          {driverSummaries.map((d) => (
+                            <option key={d.driverId} value={d.driverId}>{d.name}</option>
+                          ))}
+                        </select>
+                      </div>
                     )}
-                  </TableBody>
-                </Table>
-              </div>
-            </CardContent>
-          </Card>
-          </div>
-        )}
+                    <div>
+                      <Label className="text-xs">Amount (₹)</Label>
+                      <Input
+                        type="number"
+                        min={0}
+                        placeholder="Amount ₹"
+                        className="mt-1 h-9 text-xs"
+                        value={quickDirectAmount}
+                        onChange={(e) => setQuickDirectAmount(e.target.value)}
+                      />
+                    </div>
+                    <div className={selectedDriverId === "all" ? "sm:col-span-2" : "sm:col-span-3"}>
+                      <Label className="text-xs">Note / Reason</Label>
+                      <div className="mt-1 flex gap-2">
+                        <Input
+                          placeholder="Note (e.g. Incentive / Day bata)"
+                          className="h-9 text-xs flex-1"
+                          value={quickDirectNote}
+                          onChange={(e) => setQuickDirectNote(e.target.value)}
+                        />
+                        <Button size="sm" className="h-9 text-xs shrink-0" onClick={handleQuickDirectBill}>
+                          <Plus className="h-3.5 w-3.5 mr-1" /> Create Bill
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+
+              {/* Direct Bonus / Incentive Payouts Only (trip_ids.length === 0) */}
+              <Card className="border-border shadow-sm">
+                <CardHeader className="pb-3 border-b space-y-3">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <CardTitle className="text-base font-bold">Direct Payout History (Incentive / Bonus Only)</CardTitle>
+                      <CardDescription className="text-xs">
+                        Extra non-trip payouts filtered by driver, date range, period &amp; status
+                      </CardDescription>
+                    </div>
+                    <Button size="sm" variant="outline" className="h-8 text-xs gap-1.5" onClick={downloadDirectPayoutsPdf}>
+                      <Printer className="h-3.5 w-3.5" /> Export Report (PDF)
+                    </Button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                      <span className="text-muted-foreground font-semibold mr-1">Period:</span>
+                      {(
+                        [
+                          ["all", "All"],
+                          ["week", "This Week"],
+                          ["month", "This Month"],
+                          ["last_month", "Last Month"],
+                        ] as const
+                      ).map(([val, label]) => (
+                        <button
+                          key={val}
+                          type="button"
+                          onClick={() => setDirectPeriod(val)}
+                          className={`rounded-md px-2.5 py-1 text-xs font-semibold border transition-colors ${directPeriod === val
+                            ? "bg-primary text-primary-foreground border-primary"
+                            : "bg-card text-muted-foreground border-border hover:text-foreground"
+                            }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center gap-1 rounded-md border bg-muted/40 p-1 text-xs">
+                      {(
+                        [
+                          ["all", "All"],
+                          ["paid", "Paid"],
+                          ["pending", "Pending"],
+                        ] as const
+                      ).map(([val, label]) => (
+                        <button
+                          key={val}
+                          type="button"
+                          onClick={() => setDirectStatusFilter(val)}
+                          className={`rounded px-2.5 py-1 text-xs font-semibold transition-all ${directStatusFilter === val ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+                            }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1 border-t">
+                    <span className="font-semibold text-muted-foreground">{directBills.length} direct bill(s)</span>
+                    <div className="flex items-center gap-4">
+                      <span className="text-success font-medium">Paid: <b>{inr(directSettled)}</b></span>
+                      <span className="text-destructive font-medium">Pending: <b>{inr(directEarned - directSettled)}</b></span>
+                      <span className="font-bold text-foreground">Total: {inr(directEarned)}</span>
+                    </div>
+                  </div>
+                </CardHeader>
+                <CardContent className="p-0">
+                  <div className="overflow-x-auto">
+                    <Table>
+                      <TableHeader className="bg-muted/30">
+                        <TableRow>
+                          <TableHead className="text-xs font-semibold">Bill Code</TableHead>
+                          <TableHead className="text-xs font-semibold">Driver</TableHead>
+                          <TableHead className="text-xs font-semibold">Date</TableHead>
+                          <TableHead className="text-xs font-semibold">Reason / Note</TableHead>
+                          <TableHead className="text-xs font-semibold text-right">Amount</TableHead>
+                          <TableHead className="text-xs font-semibold">Status</TableHead>
+                          <TableHead className="text-xs font-semibold text-right">Actions</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {directBills.map((bill) => (
+                          <TableRow key={bill.id} className="text-xs">
+                            <TableCell className="font-bold text-primary">{bill.bill_code}</TableCell>
+                            <TableCell className="font-medium">{bill.driver_name}</TableCell>
+                            <TableCell className="whitespace-nowrap text-muted-foreground">{fmtDT(bill.created_at)}</TableCell>
+                            <TableCell className="max-w-[220px] truncate">{bill.note || "Direct incentive / bonus"}</TableCell>
+                            <TableCell className="text-right font-bold text-xs">{inr(Number(bill.amount))}</TableCell>
+                            <TableCell>
+                              <span className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${bill.status === "paid" ? "bg-success/15 text-success" : "bg-accent text-accent-foreground"}`}>
+                                {bill.status}
+                              </span>
+                            </TableCell>
+                            <TableCell className="text-right">
+                              <div className="flex items-center justify-end gap-1.5">
+                                <Button size="sm" variant="outline" className="h-7 text-xs px-2" onClick={() => openBillViewer(bill)}>
+                                  <ImageIcon className="mr-1 h-3.5 w-3.5 text-primary" /> Bill / Edit
+                                </Button>
+                                <Button size="sm" variant="outline" className="h-7 text-xs px-2" onClick={() => shareBill(bill)}>
+                                  <MessageCircle className="mr-1 h-3.5 w-3.5 text-success" /> Share
+                                </Button>
+                                {bill.status === "pending" ? (
+                                  <Button size="sm" className="h-7 text-xs px-2.5" onClick={() => markBillPaid(bill.id)}>
+                                    Mark Paid
+                                  </Button>
+                                ) : (
+                                  <Button size="sm" variant="secondary" className="h-7 text-xs px-2" onClick={() => shareBill(bill, true)}>
+                                    Receipt
+                                  </Button>
+                                )}
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                        {directBills.length === 0 && (
+                          <TableRow>
+                            <TableCell colSpan={7} className="py-8 text-center text-xs text-muted-foreground">
+                              No extra direct payouts recorded yet.
+                            </TableCell>
+                          </TableRow>
+                        )}
+                      </TableBody>
+                    </Table>
+                  </div>
+                </CardContent>
+              </Card>
+            </div>
+          )}
         </div>
       </div>
 
@@ -2606,9 +2984,9 @@ function DriverBata() {
                 <div ref={billCardRef} className="overflow-hidden rounded-xl border-2 border-ink bg-card text-card-foreground shadow-lg">
                   <div className="flex items-center justify-between bg-ink p-4 text-ink-foreground">
                     <div className="flex items-center gap-2.5">
-                      <img src="/brand-logo.jpg" alt="Raman Travels" className="h-10 w-10 rounded-lg border border-primary/60 object-cover bg-ink shrink-0" />
+                      <img src="/raman-cabs-logo.jpg" alt="Raman Cabs" className="h-10 w-14 rounded-lg border border-primary/60 object-cover bg-ink shrink-0" />
                       <div>
-                        <div className="font-display text-2xl leading-none text-primary">RAMAN TRAVELS</div>
+                        <div className="font-display text-2xl leading-none text-primary">RAMAN CABS</div>
                         <div className="text-[10px] tracking-widest text-ink-foreground/70 mt-0.5">DRIVER BATA VOUCHER</div>
                       </div>
                     </div>
@@ -2798,6 +3176,7 @@ function Charges() {
   const [qrImage, setQrImage] = useState("");
   const [busy, setBusy] = useState(false);
   const [n, setN] = useState({ name: "", amount: "" });
+  const [matrixDirty, setMatrixDirty] = useState(false);
 
   // Dialog state for add / edit trip type
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -2822,49 +3201,33 @@ function Charges() {
       setTripTypes(parseTripTypes(s.data.trip_type_configs));
       setPaymentLink(s.data.default_payment_link || "");
       setQrImage(getStoredQr(s.data as Record<string, unknown>));
+      setMatrixDirty(false);
     }
   }, [s.data]);
 
   async function saveAllSettings(updatedTypes: TripTypeConfig[], updatedLink = paymentLink, updatedQr = qrImage) {
     setBusy(true);
-    const primary = updatedTypes[0] || DEFAULT_TRIP_TYPES[0]!;
-
-    // Embed QR in the first trip type config for reliable JSONB persistence across all clients
-    const configsWithQr = updatedTypes.map((t, idx) => ({
-      ...t,
-      ...(idx === 0 ? { qr_code_image: updatedQr } : {}),
-    }));
-
-    const payload = {
-      rate_per_km: primary.rate_per_km,
-      minimum_km: primary.minimum_km,
-      minimum_fare: primary.minimum_fare,
-      driver_bata: primary.driver_bata_enabled ? primary.driver_bata_value : 0,
-      up_down: primary.up_down,
-      include_driver_bata_in_invoice: primary.driver_bata_included,
-      default_payment_link: updatedLink,
-      trip_type_configs: configsWithQr as any,
-      updated_at: new Date().toISOString(),
-    };
-
-    setStoredQr(updatedQr);
-
-    // Try updating with payment_qr_image if column exists
-    let { error } = await supabase.from("settings").update({ ...payload, payment_qr_image: updatedQr } as any).eq("id", 1);
-    if (error) {
-      // Retry without payment_qr_image in case column is not yet added in database
-      const res = await supabase.from("settings").update(payload).eq("id", 1);
-      error = res.error;
-    }
-
+    const { error } = await persistTripTypeConfigs(updatedTypes, updatedLink, updatedQr);
     setBusy(false);
     if (error) {
       toast.error(error.message);
       return false;
     }
+    setMatrixDirty(false);
     toast.success("Charges & Payment settings saved");
     qc.invalidateQueries({ queryKey: ["settings"] });
     return true;
+  }
+
+  function updateMatrixRate(tripIdx: number, cabId: string, field: keyof CarTypeRate, raw: string) {
+    setTripTypes((prev) =>
+      prev.map((tt, idx) =>
+        idx === tripIdx
+          ? { ...tt, car_rates: updateCarRateField(tt.car_rates, cabId, field, raw) }
+          : tt
+      )
+    );
+    setMatrixDirty(true);
   }
 
   function openAddModal() {
@@ -2911,10 +3274,15 @@ function Charges() {
       return;
     }
 
+    if ((formDraft.minimum_km > 0) !== (formDraft.minimum_fare > 0)) {
+      toast.error("Default minimum fare: enter both minimum distance and fixed fare, or set both to 0");
+      return;
+    }
+
     const carRatesEntries = Object.entries(formDraft.car_rates || {});
     for (const [cabId, cr] of carRatesEntries) {
-      const minKm = cr.minimum_km ?? 0;
-      const minFare = cr.minimum_fare ?? 0;
+      const minKm = cr.minimum_km ?? formDraft.minimum_km;
+      const minFare = cr.minimum_fare ?? formDraft.minimum_fare;
       if ((minKm > 0) !== (minFare > 0)) {
         const cabName = cabs.data?.find((c) => c.id === cabId)?.name || "car";
         toast.error(`For ${cabName}: enter both minimum distance and fixed fare, or set both to 0`);
@@ -2926,9 +3294,9 @@ function Charges() {
     const normalizedDraft: TripTypeConfig = {
       ...formDraft,
       name: formDraft.name.trim(),
-      rate_per_km: firstConfigured?.rate_per_km ?? 0,
-      minimum_km: firstConfigured?.minimum_km ?? 0,
-      minimum_fare: firstConfigured?.minimum_fare ?? 0,
+      rate_per_km: formDraft.rate_per_km > 0 ? formDraft.rate_per_km : firstConfigured?.rate_per_km ?? 0,
+      minimum_km: formDraft.minimum_km,
+      minimum_fare: formDraft.minimum_fare,
     };
 
     let updated: TripTypeConfig[];
@@ -3023,27 +3391,35 @@ function Charges() {
                   </div>
 
                   <div className="space-y-1.5 text-sm">
+                    <div className="flex justify-between text-xs text-muted-foreground">
+                      <span>Default rate:</span>
+                      <span className="font-mono font-medium text-foreground">
+                        {inr(tt.rate_per_km)}/km
+                        {tt.minimum_km > 0 ? ` · Min ${tt.minimum_km}km=${inr(tt.minimum_fare)}` : ""}
+                      </span>
+                    </div>
                     {cabs.data && cabs.data.length > 0 ? (
                       <div className="rounded-md bg-muted/30 p-2 space-y-1 border border-border/50">
                         <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                          Car Type Rates (per km &amp; min fare)
+                          Car Type Rates (per km, min fare &amp; bata)
                         </div>
                         <div className="flex flex-wrap gap-1">
                           {cabs.data.map((cab) => {
+                            const eff = getEffectiveTripRates(tt, cab.id);
                             const cr = tt.car_rates?.[cab.id];
-                            const hasRate = cr?.rate_per_km != null && cr.rate_per_km > 0;
-                            const minKm = cr?.minimum_km ?? 0;
-                            const minFare = cr?.minimum_fare ?? 0;
+                            const hasCustom = eff.isCarRateApplied;
                             return (
                               <span
                                 key={cab.id}
-                                className={`text-[11px] px-1.5 py-0.5 rounded border font-mono ${hasRate
+                                className={`text-[11px] px-1.5 py-0.5 rounded border font-mono ${hasCustom
                                   ? "bg-primary/10 text-primary border-primary/30 font-semibold"
                                   : "bg-card text-muted-foreground border-border"
                                   }`}
                               >
-                                {cab.name}: {hasRate ? `${inr(cr!.rate_per_km!)}/km` : "Not set"}
-                                {minKm > 0 ? ` (${minKm}km=${inr(minFare)})` : ""}
+                                {cab.name}: {inr(eff.rate_per_km)}/km
+                                {eff.minimum_km > 0 ? ` (${eff.minimum_km}km=${inr(eff.minimum_fare)})` : ""}
+                                {tt.driver_bata_enabled && cr?.driver_bata_value != null ? ` · Bata ${inr(cr.driver_bata_value)}` : ""}
+                                {!hasCustom ? " · default" : ""}
                               </span>
                             );
                           })}
@@ -3106,6 +3482,80 @@ function Charges() {
               </div>
             ))}
           </div>
+
+          {/* Quick Rate per km Matrix: Every Car Type × Every Trip Type */}
+          {cabs.data && cabs.data.length > 0 && (
+            <div className="rounded-xl border bg-muted/15 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-sm font-bold flex items-center gap-1.5 text-foreground">
+                    <Car className="h-4 w-4 text-primary" /> Quick Rate Matrix (₹/km by Car Type &amp; Trip Type)
+                  </h4>
+                  <p className="text-xs text-muted-foreground">
+                    Update rate per km for Outstation, Local, Day rent, and all other trip types per car in one place. Leave blank to use the trip type&apos;s default rate.
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  disabled={busy || !matrixDirty}
+                  onClick={() => saveAllSettings(tripTypes)}
+                  className="gap-1.5"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  {matrixDirty ? "Save Matrix Rates" : "All Rates Saved"}
+                </Button>
+              </div>
+              <div className="overflow-x-auto rounded-lg border bg-card">
+                <Table>
+                  <TableHeader className="bg-muted/40">
+                    <TableRow>
+                      <TableHead className="text-xs font-bold min-w-[160px]">Car Type</TableHead>
+                      {tripTypes.map((tt) => (
+                        <TableHead key={tt.id} className="text-xs font-bold min-w-[130px]">
+                          <div>{tt.name}</div>
+                          <div className="text-[10px] font-normal text-muted-foreground">
+                            Default: {inr(tt.rate_per_km)}/km
+                          </div>
+                        </TableHead>
+                      ))}
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {cabs.data.map((cab) => (
+                      <TableRow key={cab.id}>
+                        <TableCell className="text-xs">
+                          <div className="font-semibold">{cab.name}{cab.model ? ` · ${cab.model}` : ""}</div>
+                          <div className="text-[10px] text-muted-foreground">
+                            {cab.seats} seats · {cab.ac ? "AC" : "Non-AC"}{!cab.active ? " · Inactive" : ""}
+                          </div>
+                        </TableCell>
+                        {tripTypes.map((tt, tIdx) => {
+                          const cr = tt.car_rates?.[cab.id];
+                          return (
+                            <TableCell key={tt.id} className="py-2">
+                              <div className="flex items-center gap-1">
+                                <span className="text-xs text-muted-foreground">₹</span>
+                                <Input
+                                  type="number"
+                                  min={0}
+                                  step="0.5"
+                                  className="h-8 w-24 text-xs font-mono text-right"
+                                  placeholder={String(tt.rate_per_km)}
+                                  value={cr?.rate_per_km != null && cr.rate_per_km > 0 ? cr.rate_per_km : ""}
+                                  onChange={(e) => updateMatrixRate(tIdx, cab.id, "rate_per_km", e.target.value)}
+                                />
+                                <span className="text-[10px] text-muted-foreground">/km</span>
+                              </div>
+                            </TableCell>
+                          );
+                        })}
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            </div>
+          )}
         </CardContent>
       </Card>
 
@@ -3249,43 +3699,72 @@ function Charges() {
               />
             </div>
 
-            {/* Car Type Wise Rate per km, Minimum Distance & Fixed Fare */}
+            {/* Default fallback rates for cars without an explicit override */}
+            <div className="rounded-lg border bg-muted/20 p-3 space-y-2">
+              <div>
+                <Label className="text-sm font-medium">Default Rate &amp; Minimum Fare (Fallback)</Label>
+                <p className="text-xs text-muted-foreground">
+                  Used for any car type where you haven&apos;t set a custom rate below.
+                </p>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <Label className="text-[10px] text-muted-foreground">Default ₹ / km</Label>
+                  <Input
+                    type="number"
+                    min={0}
+                    step="0.5"
+                    className="h-8 text-xs font-mono mt-0.5"
+                    value={formDraft.rate_per_km}
+                    onChange={(e) => setFormDraft({ ...formDraft, rate_per_km: Number(e.target.value) })}
+                  />
+                </div>
+                <div>
+                  <Label className="text-[10px] text-muted-foreground">Min dist (km)</Label>
+                  <Input
+                    type="number"
+                    min={0}
+                    className="h-8 text-xs font-mono mt-0.5"
+                    value={formDraft.minimum_km}
+                    onChange={(e) => setFormDraft({ ...formDraft, minimum_km: Number(e.target.value) })}
+                  />
+                </div>
+                <div>
+                  <Label className="text-[10px] text-muted-foreground">Fixed fare (₹)</Label>
+                  <Input
+                    type="number"
+                    min={0}
+                    className="h-8 text-xs font-mono mt-0.5"
+                    value={formDraft.minimum_fare}
+                    onChange={(e) => setFormDraft({ ...formDraft, minimum_fare: Number(e.target.value) })}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Car Type Wise Rate per km, Minimum Distance, Fixed Fare & Bata */}
             <div className="rounded-lg border bg-muted/20 p-3 space-y-2.5">
               <div>
                 <Label className="text-sm font-medium flex items-center gap-1.5">
-                  <Car className="h-4 w-4 text-primary" /> Rate &amp; Minimum Fare by Car Type (₹)
+                  <Car className="h-4 w-4 text-primary" /> Rate, Minimum Fare &amp; Bata by Car Type (₹)
                 </Label>
                 <p className="text-xs text-muted-foreground">
-                  Set rate/km, minimum distance &amp; fixed fare for each car type for {formDraft.name || "this trip type"}.
+                  Set custom rate/km, minimum distance, fixed fare{formDraft.driver_bata_enabled ? " & driver bata" : ""} for each car type on {formDraft.name || "this trip type"}. Leave blank to use the default above.
                 </p>
               </div>
               {cabs.data && cabs.data.length > 0 ? (
                 <div className="space-y-2.5">
                   {cabs.data.map((cab) => {
                     const cr = formDraft.car_rates?.[cab.id] || {};
-                    const updateCarField = (field: "rate_per_km" | "minimum_km" | "minimum_fare", raw: string) => {
-                      const nextRates = { ...(formDraft.car_rates || {}) };
-                      const current = { ...(nextRates[cab.id] || {}) };
-                      if (raw === "") {
-                        delete current[field];
-                      } else {
-                        const num = Number(raw);
-                        if (field === "rate_per_km" && num <= 0) {
-                          delete current[field];
-                        } else if (!isNaN(num) && num >= 0) {
-                          current[field] = num;
-                        }
-                      }
-                      if (Object.keys(current).length === 0) {
-                        delete nextRates[cab.id];
-                      } else {
-                        nextRates[cab.id] = current;
-                      }
-                      setFormDraft({ ...formDraft, car_rates: nextRates });
+                    const updateCarField = (field: keyof CarTypeRate, raw: string) => {
+                      setFormDraft({
+                        ...formDraft,
+                        car_rates: updateCarRateField(formDraft.car_rates, cab.id, field, raw),
+                      });
                     };
-                    const effRate = cr.rate_per_km ?? 0;
-                    const effMinKm = cr.minimum_km ?? 0;
-                    const effMinFare = cr.minimum_fare ?? 0;
+                    const effRate = cr.rate_per_km ?? formDraft.rate_per_km;
+                    const effMinKm = cr.minimum_km ?? formDraft.minimum_km;
+                    const effMinFare = cr.minimum_fare ?? formDraft.minimum_fare;
 
                     return (
                       <div key={cab.id} className="rounded-md border bg-card p-2.5 space-y-2">
@@ -3297,7 +3776,7 @@ function Charges() {
                             {cab.seats} seats · {cab.ac ? "AC" : "Non-AC"}{!cab.active ? " · Inactive" : ""}
                           </div>
                         </div>
-                        <div className="grid grid-cols-3 gap-2">
+                        <div className={`grid gap-2 ${formDraft.driver_bata_enabled ? "grid-cols-2 sm:grid-cols-4" : "grid-cols-3"}`}>
                           <div>
                             <Label className="text-[10px] text-muted-foreground">Rate / km (₹)</Label>
                             <Input
@@ -3305,7 +3784,7 @@ function Charges() {
                               min={0}
                               step="0.5"
                               className="h-8 text-xs font-mono mt-0.5"
-                              placeholder="0"
+                              placeholder={String(formDraft.rate_per_km)}
                               value={cr.rate_per_km != null && cr.rate_per_km > 0 ? cr.rate_per_km : ""}
                               onChange={(e) => updateCarField("rate_per_km", e.target.value)}
                             />
@@ -3316,7 +3795,7 @@ function Charges() {
                               type="number"
                               min={0}
                               className="h-8 text-xs font-mono mt-0.5"
-                              placeholder="0"
+                              placeholder={String(formDraft.minimum_km)}
                               value={cr.minimum_km != null ? cr.minimum_km : ""}
                               onChange={(e) => updateCarField("minimum_km", e.target.value)}
                             />
@@ -3327,11 +3806,24 @@ function Charges() {
                               type="number"
                               min={0}
                               className="h-8 text-xs font-mono mt-0.5"
-                              placeholder="0"
+                              placeholder={String(formDraft.minimum_fare)}
                               value={cr.minimum_fare != null ? cr.minimum_fare : ""}
                               onChange={(e) => updateCarField("minimum_fare", e.target.value)}
                             />
                           </div>
+                          {formDraft.driver_bata_enabled && (
+                            <div>
+                              <Label className="text-[10px] text-muted-foreground">Driver Bata (₹)</Label>
+                              <Input
+                                type="number"
+                                min={0}
+                                className="h-8 text-xs font-mono mt-0.5"
+                                placeholder={String(formDraft.driver_bata_value)}
+                                value={cr.driver_bata_value != null ? cr.driver_bata_value : ""}
+                                onChange={(e) => updateCarField("driver_bata_value", e.target.value)}
+                              />
+                            </div>
+                          )}
                         </div>
                         {effMinKm > 0 && effMinFare > 0 && (
                           <div className="text-[10px] text-muted-foreground">
@@ -3512,40 +4004,244 @@ function CabTypes() {
       return data;
     },
   });
+  const settingsQuery = useQuery({
+    queryKey: ["settings"],
+    queryFn: async () => (await supabase.from("settings").select("*").eq("id", 1).single()).data,
+  });
+  const tripTypes = parseTripTypes(settingsQuery.data?.trip_type_configs);
+
   const [draft, setDraft] = useState({ name: "", model: "", seats: "4", ac: true, features: "", cost: "0" });
+  const [draftRates, setDraftRates] = useState<Record<string, CarTypeRate>>({});
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState({ name: "", model: "", seats: "4", ac: true, features: "", cost: "0" });
+  const [editRates, setEditRates] = useState<Record<string, CarTypeRate>>({});
+
+  async function saveCabTripRates(cabId: string, ratesByTripTypeId: Record<string, CarTypeRate>): Promise<boolean> {
+    if (!settingsQuery.data) return true;
+    const updatedTypes = tripTypes.map((tt) => {
+      const nextCarRates: Record<string, CarTypeRate> = { ...(tt.car_rates || {}) };
+      const override = ratesByTripTypeId[tt.id];
+      const cleaned: CarTypeRate = {};
+      if (override?.rate_per_km != null && override.rate_per_km > 0) cleaned.rate_per_km = override.rate_per_km;
+      if (override?.minimum_km != null && override.minimum_km >= 0) cleaned.minimum_km = override.minimum_km;
+      if (override?.minimum_fare != null && override.minimum_fare >= 0) cleaned.minimum_fare = override.minimum_fare;
+      if (override?.driver_bata_value != null && override.driver_bata_value >= 0) cleaned.driver_bata_value = override.driver_bata_value;
+
+      if (Object.keys(cleaned).length > 0) {
+        nextCarRates[cabId] = cleaned;
+      } else {
+        delete nextCarRates[cabId];
+      }
+      if (Object.keys(nextCarRates).length > 0) {
+        return { ...tt, car_rates: nextCarRates };
+      }
+      const { car_rates: _removed, ...rest } = tt;
+      return rest;
+    });
+
+    const link = settingsQuery.data.default_payment_link || "";
+    const qr = getStoredQr(settingsQuery.data as Record<string, unknown>);
+    const { error } = await persistTripTypeConfigs(updatedTypes, link, qr);
+    if (error) {
+      toast.error(`Cab saved, but failed to update rates: ${error.message}`);
+      return false;
+    }
+    qc.invalidateQueries({ queryKey: ["settings"] });
+    return true;
+  }
+
+  function updateTripRateDraft(
+    setter: React.Dispatch<React.SetStateAction<Record<string, CarTypeRate>>>,
+    tripTypeId: string,
+    field: keyof CarTypeRate,
+    raw: string
+  ) {
+    setter((prev) => {
+      const next = { ...prev };
+      const current: CarTypeRate = { ...(next[tripTypeId] || {}) };
+      if (raw.trim() === "") {
+        delete current[field];
+      } else {
+        const num = Number(raw);
+        if (field === "rate_per_km" && (isNaN(num) || num <= 0)) {
+          delete current[field];
+        } else if (!isNaN(num) && num >= 0) {
+          current[field] = num;
+        }
+      }
+      if (Object.keys(current).length === 0) {
+        delete next[tripTypeId];
+      } else {
+        next[tripTypeId] = current;
+      }
+      return next;
+    });
+  }
 
   async function update(id: string, patch: { name?: string; model?: string; seats?: number; ac?: boolean; features?: string; cost?: number; active?: boolean }): Promise<boolean> {
     const { error } = await supabase.from("cab_types").update(patch).eq("id", id);
     if (error) { toast.error(error.message); return false; }
     qc.invalidateQueries({ queryKey: ["cab-types"] });
+    qc.invalidateQueries({ queryKey: ["cab-types-active"] });
     return true;
   }
 
   async function addCab(e: React.FormEvent) {
     e.preventDefault();
     if (!draft.name.trim()) return;
-    const { error } = await supabase.from("cab_types").insert({
-      name: draft.name.trim(), model: draft.model.trim(), seats: Math.max(1, Number(draft.seats) || 1), ac: draft.ac, features: draft.features.trim(), cost: Math.max(0, Number(draft.cost) || 0),
-    });
+    for (const tt of tripTypes) {
+      const cr = draftRates[tt.id];
+      if (!cr) continue;
+      const minKm = cr.minimum_km ?? tt.minimum_km;
+      const minFare = cr.minimum_fare ?? tt.minimum_fare;
+      if ((minKm > 0) !== (minFare > 0)) {
+        toast.error(`For ${tt.name}: enter both minimum distance and fixed fare, or set both to 0`);
+        return;
+      }
+    }
+    const { data, error } = await supabase
+      .from("cab_types")
+      .insert({
+        name: draft.name.trim(),
+        model: draft.model.trim(),
+        seats: Math.max(1, Number(draft.seats) || 1),
+        ac: draft.ac,
+        features: draft.features.trim(),
+        cost: Math.max(0, Number(draft.cost) || 0),
+      })
+      .select("id")
+      .single();
     if (error) { toast.error(error.message); return; }
+    if (data?.id && Object.keys(draftRates).length > 0) {
+      await saveCabTripRates(data.id, draftRates);
+    }
     setDraft({ name: "", model: "", seats: "4", ac: true, features: "", cost: "0" });
-    toast.success("Cab type added");
+    setDraftRates({});
+    toast.success("Cab type & rates added");
     qc.invalidateQueries({ queryKey: ["cab-types"] });
+    qc.invalidateQueries({ queryKey: ["cab-types-active"] });
   }
 
   async function removeCab(id: string) {
     const { error } = await supabase.from("cab_types").delete().eq("id", id);
     if (error) { toast.error(error.message); return; }
+    if (settingsQuery.data) {
+      const hasRef = tripTypes.some((tt) => tt.car_rates && id in tt.car_rates);
+      if (hasRef) {
+        const cleanedTypes = tripTypes.map((tt) => {
+          if (!tt.car_rates || !(id in tt.car_rates)) return tt;
+          const next = { ...tt.car_rates };
+          delete next[id];
+          if (Object.keys(next).length > 0) {
+            return { ...tt, car_rates: next };
+          }
+          const { car_rates: _removed, ...rest } = tt;
+          return rest;
+        });
+        await persistTripTypeConfigs(
+          cleanedTypes,
+          settingsQuery.data.default_payment_link || "",
+          getStoredQr(settingsQuery.data as Record<string, unknown>)
+        );
+        qc.invalidateQueries({ queryKey: ["settings"] });
+      }
+    }
     toast.success("Cab type removed");
     qc.invalidateQueries({ queryKey: ["cab-types"] });
+    qc.invalidateQueries({ queryKey: ["cab-types-active"] });
+  }
+
+  function renderTripRateInputs(
+    ratesMap: Record<string, CarTypeRate>,
+    setter: React.Dispatch<React.SetStateAction<Record<string, CarTypeRate>>>
+  ) {
+    return (
+      <div className="sm:col-span-2 lg:col-span-3 rounded-lg border bg-muted/20 p-3 space-y-2.5">
+        <div>
+          <Label className="text-xs font-bold uppercase tracking-wider text-primary">
+            Trip Type Rates for this Car (Outstation, Local, etc.)
+          </Label>
+          <p className="text-[11px] text-muted-foreground">
+            Customize rate/km, minimum fare &amp; driver bata per trip type. Leave blank to use the trip type&apos;s default rate.
+          </p>
+        </div>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {tripTypes.map((tt) => {
+            const cr = ratesMap[tt.id] || {};
+            return (
+              <div key={tt.id} className="rounded-md border bg-card p-2.5 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold">{tt.name}</span>
+                  <span className="text-[10px] text-muted-foreground font-mono">
+                    Default: {inr(tt.rate_per_km)}/km
+                  </span>
+                </div>
+                <div className={`grid gap-2 ${tt.driver_bata_enabled ? "grid-cols-2 sm:grid-cols-4" : "grid-cols-3"}`}>
+                  <div>
+                    <Label className="text-[10px] text-muted-foreground">Rate/km</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      step="0.5"
+                      className="h-8 text-xs font-mono mt-0.5"
+                      placeholder={String(tt.rate_per_km)}
+                      value={cr.rate_per_km != null && cr.rate_per_km > 0 ? cr.rate_per_km : ""}
+                      onChange={(e) => updateTripRateDraft(setter, tt.id, "rate_per_km", e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-[10px] text-muted-foreground">Min km</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      className="h-8 text-xs font-mono mt-0.5"
+                      placeholder={String(tt.minimum_km)}
+                      value={cr.minimum_km != null ? cr.minimum_km : ""}
+                      onChange={(e) => updateTripRateDraft(setter, tt.id, "minimum_km", e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-[10px] text-muted-foreground">Fixed ₹</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      className="h-8 text-xs font-mono mt-0.5"
+                      placeholder={String(tt.minimum_fare)}
+                      value={cr.minimum_fare != null ? cr.minimum_fare : ""}
+                      onChange={(e) => updateTripRateDraft(setter, tt.id, "minimum_fare", e.target.value)}
+                    />
+                  </div>
+                  {tt.driver_bata_enabled && (
+                    <div>
+                      <Label className="text-[10px] text-muted-foreground">Bata ₹</Label>
+                      <Input
+                        type="number"
+                        min={0}
+                        className="h-8 text-xs font-mono mt-0.5"
+                        placeholder={String(tt.driver_bata_value)}
+                        value={cr.driver_bata_value != null ? cr.driver_bata_value : ""}
+                        onChange={(e) => updateTripRateDraft(setter, tt.id, "driver_bata_value", e.target.value)}
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
   }
 
   return (
     <div className="space-y-4 pt-4">
       <Card>
-        <CardHeader><CardTitle className="text-3xl font-normal">Cab types</CardTitle></CardHeader>
+        <CardHeader>
+          <CardTitle className="text-3xl font-normal">Cab types</CardTitle>
+          <CardDescription>
+            Manage cars and set car-specific rates (Outstation, Local, Day rent, etc.) directly for each car.
+          </CardDescription>
+        </CardHeader>
         <CardContent className="space-y-3">
           {q.data?.map((cab) => (
             <div key={cab.id} className="space-y-3 rounded-md border p-3">
@@ -3557,11 +4253,31 @@ function CabTypes() {
                   <div><Label htmlFor={`cab-cost-${cab.id}`}>Fixed cab price (₹)</Label><Input id={`cab-cost-${cab.id}`} type="number" min={0} step="0.01" value={editDraft.cost} onChange={(e) => setEditDraft({ ...editDraft, cost: e.target.value })} /></div>
                   <div className="flex items-center gap-2 pt-6"><Switch checked={editDraft.ac} onCheckedChange={(ac) => setEditDraft({ ...editDraft, ac })} /><span className="text-sm">{editDraft.ac ? "AC" : "Non-AC"}</span></div>
                   <div><Label htmlFor={`cab-features-${cab.id}`}>Features</Label><Input id={`cab-features-${cab.id}`} value={editDraft.features} placeholder="Luggage space, child seat" onChange={(e) => setEditDraft({ ...editDraft, features: e.target.value })} /></div>
+                  {renderTripRateInputs(editRates, setEditRates)}
                   <div className="flex flex-wrap items-center gap-2 sm:col-span-2 lg:col-span-3">
                     <Button type="button" size="sm" onClick={async () => {
                       if (!editDraft.name.trim()) { toast.error("Enter a cab name"); return; }
-                      if (await update(cab.id, { name: editDraft.name.trim(), model: editDraft.model.trim(), seats: Math.max(1, Number(editDraft.seats) || 1), ac: editDraft.ac, features: editDraft.features.trim(), cost: Math.max(0, Number(editDraft.cost) || 0) })) {
-                        toast.success("Cab details saved");
+                      for (const tt of tripTypes) {
+                        const cr = editRates[tt.id];
+                        if (!cr) continue;
+                        const minKm = cr.minimum_km ?? tt.minimum_km;
+                        const minFare = cr.minimum_fare ?? tt.minimum_fare;
+                        if ((minKm > 0) !== (minFare > 0)) {
+                          toast.error(`For ${tt.name}: enter both minimum distance and fixed fare, or set both to 0`);
+                          return;
+                        }
+                      }
+                      const ok = await update(cab.id, {
+                        name: editDraft.name.trim(),
+                        model: editDraft.model.trim(),
+                        seats: Math.max(1, Number(editDraft.seats) || 1),
+                        ac: editDraft.ac,
+                        features: editDraft.features.trim(),
+                        cost: Math.max(0, Number(editDraft.cost) || 0),
+                      });
+                      if (ok) {
+                        await saveCabTripRates(cab.id, editRates);
+                        toast.success("Cab details & trip rates saved");
                         setEditingId(null);
                       }
                     }}><Save className="h-4 w-4" />Save changes</Button>
@@ -3570,15 +4286,42 @@ function CabTypes() {
                 </div>
               ) : (
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="min-w-0 flex-1">
+                  <div className="min-w-0 flex-1 space-y-1">
                     <div className="font-semibold">{cab.name}{cab.model ? ` · ${cab.model}` : ""}</div>
                     <div className="text-sm text-muted-foreground">{cab.seats} seater · {cab.ac ? "AC" : "Non-AC"} · {cab.features || "No extra features"}</div>
-                    <div className="mt-1 font-semibold">Fixed price: {inr(Number(cab.cost))}</div>
+                    <div className="font-semibold text-sm">Fixed price: {inr(Number(cab.cost))}</div>
+                    <div className="flex flex-wrap gap-1 pt-1">
+                      {tripTypes.map((tt) => {
+                        const eff = getEffectiveTripRates(tt, cab.id);
+                        const cr = tt.car_rates?.[cab.id];
+                        return (
+                          <span
+                            key={tt.id}
+                            className={`text-[11px] px-1.5 py-0.5 rounded border font-mono ${eff.isCarRateApplied
+                              ? "bg-primary/10 text-primary border-primary/30 font-semibold"
+                              : "bg-muted/40 text-muted-foreground border-border"
+                              }`}
+                          >
+                            {tt.name}: {inr(eff.rate_per_km)}/km
+                            {eff.minimum_km > 0 ? ` (${eff.minimum_km}km=${inr(eff.minimum_fare)})` : ""}
+                            {tt.driver_bata_enabled && cr?.driver_bata_value != null ? ` · Bata ${inr(cr.driver_bata_value)}` : ""}
+                            {!eff.isCarRateApplied ? " · default" : ""}
+                          </span>
+                        );
+                      })}
+                    </div>
                   </div>
                   <div className="flex items-center gap-2">
                     <Switch checked={cab.active} onCheckedChange={(active) => update(cab.id, { active })} aria-label={`Make ${cab.name} ${cab.active ? "unavailable" : "available"}`} />
                     <Button type="button" variant="outline" size="sm" onClick={() => {
                       setEditDraft({ name: cab.name, model: cab.model, seats: String(cab.seats), ac: cab.ac, features: cab.features, cost: String(cab.cost) });
+                      const initialRates: Record<string, CarTypeRate> = {};
+                      tripTypes.forEach((tt) => {
+                        if (tt.car_rates?.[cab.id]) {
+                          initialRates[tt.id] = { ...tt.car_rates[cab.id] };
+                        }
+                      });
+                      setEditRates(initialRates);
                       setEditingId(cab.id);
                     }}><Pencil className="h-4 w-4" />Edit</Button>
                     <Button type="button" variant="ghost" size="icon" aria-label={`Delete ${cab.name}`} onClick={() => removeCab(cab.id)}><Trash2 className="h-4 w-4" /></Button>
@@ -3595,6 +4338,7 @@ function CabTypes() {
             <div><Label htmlFor="new-cab-cost">Fixed cab price (₹)</Label><Input id="new-cab-cost" type="number" min={0} step="0.01" value={draft.cost} onChange={(e) => setDraft({ ...draft, cost: e.target.value })} /></div>
             <div className="flex items-center gap-2 pt-6"><Switch checked={draft.ac} onCheckedChange={(ac) => setDraft({ ...draft, ac })} /><span className="text-sm">{draft.ac ? "AC" : "Non-AC"}</span></div>
             <div><Label htmlFor="new-cab-features">Features</Label><Input id="new-cab-features" placeholder="Luggage space, child seat" value={draft.features} onChange={(e) => setDraft({ ...draft, features: e.target.value })} /></div>
+            {renderTripRateInputs(draftRates, setDraftRates)}
             <Button className="sm:col-span-2 lg:col-span-3" type="submit"><Car className="mr-1 h-4 w-4" />Add cab</Button>
           </form>
         </CardContent>

@@ -168,6 +168,32 @@ export function parseTripTypes(raw: unknown): TripTypeConfig[] {
   });
 }
 
+export function updateCarRateField(
+  currentCarRates: Record<string, CarTypeRate> | undefined,
+  cabId: string,
+  field: keyof CarTypeRate,
+  raw: string
+): Record<string, CarTypeRate> {
+  const nextRates: Record<string, CarTypeRate> = { ...(currentCarRates || {}) };
+  const current: CarTypeRate = { ...(nextRates[cabId] || {}) };
+  if (raw.trim() === "") {
+    delete current[field];
+  } else {
+    const num = Number(raw);
+    if (field === "rate_per_km" && (isNaN(num) || num <= 0)) {
+      delete current[field];
+    } else if (!isNaN(num) && num >= 0) {
+      current[field] = num;
+    }
+  }
+  if (Object.keys(current).length === 0) {
+    delete nextRates[cabId];
+  } else {
+    nextRates[cabId] = current;
+  }
+  return nextRates;
+}
+
 export function getEffectiveTripRates(
   tripType: TripTypeConfig,
   cabTypeId?: string | null
@@ -179,25 +205,15 @@ export function getEffectiveTripRates(
   isCarRateApplied: boolean;
 } {
   const carOverride = cabTypeId && tripType.car_rates ? tripType.car_rates[cabTypeId] : undefined;
-  const hasAnyCarRates = Boolean(tripType.car_rates && Object.keys(tripType.car_rates).length > 0);
 
   if (cabTypeId && carOverride) {
+    const hasCarRate = carOverride.rate_per_km != null && !isNaN(carOverride.rate_per_km) && carOverride.rate_per_km > 0;
     return {
-      rate_per_km: carOverride.rate_per_km != null && !isNaN(carOverride.rate_per_km) ? carOverride.rate_per_km : 0,
-      minimum_km: carOverride.minimum_km != null ? carOverride.minimum_km : 0,
-      minimum_fare: carOverride.minimum_fare != null ? carOverride.minimum_fare : 0,
+      rate_per_km: hasCarRate ? carOverride.rate_per_km! : tripType.rate_per_km,
+      minimum_km: carOverride.minimum_km != null ? carOverride.minimum_km : tripType.minimum_km,
+      minimum_fare: carOverride.minimum_fare != null ? carOverride.minimum_fare : tripType.minimum_fare,
       driver_bata_value: carOverride.driver_bata_value != null ? carOverride.driver_bata_value : tripType.driver_bata_value,
-      isCarRateApplied: true,
-    };
-  }
-
-  if (cabTypeId && hasAnyCarRates) {
-    return {
-      rate_per_km: 0,
-      minimum_km: 0,
-      minimum_fare: 0,
-      driver_bata_value: tripType.driver_bata_value,
-      isCarRateApplied: false,
+      isCarRateApplied: hasCarRate || carOverride.minimum_km != null || carOverride.minimum_fare != null || carOverride.driver_bata_value != null,
     };
   }
 

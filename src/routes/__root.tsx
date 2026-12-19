@@ -58,15 +58,15 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "Raman Travels" },
-      { name: "description", content: "Raman Travels trip billing and invoices." },
+      { title: "Raman Cabs" },
+      { name: "description", content: "Raman Cabs trip billing and invoices." },
     ],
     links: [
       { rel: "stylesheet", href: appCss },
       { rel: "preconnect", href: "https://fonts.googleapis.com" },
       { rel: "stylesheet", href: "https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Barlow:wght@400;500;600;700&display=swap" },
       { rel: "stylesheet", href: "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" },
-      { rel: "icon", href: "/brand-logo.jpg", type: "image/jpeg" },
+      { rel: "icon", href: "/raman-cabs-logo.jpg", type: "image/jpeg" },
     ],
   }),
   shellComponent: RootShell,

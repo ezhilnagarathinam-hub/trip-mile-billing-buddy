@@ -18,12 +18,13 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { getPosition, reverseGeocode, roadRoute } from "@/lib/geo";
 import { fmtDT, fmtDur, inr, statusStyle, groupTripsByDay } from "@/lib/format";
 import { DEFAULT_TRIP_TYPES, parseTripTypes, getEffectiveTripRates, compressImage } from "@/lib/trip-types";
+import { uploadOdometerPhoto } from "@/lib/odometer-storage";
 
 export const Route = createFileRoute("/_authenticated/driver")({
   head: () => ({ meta: [
-    { title: "Driver Trips — Raman Travels" },
+    { title: "Driver Trips — Raman Cabs" },
     { name: "description", content: "Record customer trips, track their routes and prepare invoices." },
-    { property: "og:title", content: "Driver Trips — Raman Travels" },
+    { property: "og:title", content: "Driver Trips — Raman Cabs" },
     { property: "og:description", content: "Record customer trips, track their routes and prepare invoices." },
     { property: "og:type", content: "website" },
     { name: "twitter:card", content: "summary" },
@@ -82,7 +83,7 @@ function DriverPage() {
         {status !== "approved" ? (
           <Card><CardContent className="py-10 text-center">
             <h2 className="text-3xl">{status === "rejected" ? "Account rejected" : "Waiting for approval"}</h2>
-            <p className="mt-2 text-muted-foreground">{status === "rejected" ? "Please contact Raman Travels admin." : "The admin needs to approve your account before you can start trips."}</p>
+            <p className="mt-2 text-muted-foreground">{status === "rejected" ? "Please contact Raman Cabs admin." : "The admin needs to approve your account before you can start trips."}</p>
           </CardContent></Card>
         ) : (
           <>
@@ -135,8 +136,9 @@ function DriverPage() {
 
             <Tabs defaultValue="trips" className="space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                <TabsList className="grid grid-cols-2 w-full sm:w-auto">
-                  <TabsTrigger value="trips" className="gap-1.5"><RouteIcon className="h-4 w-4" />Trips & Operations</TabsTrigger>
+                <TabsList className="grid grid-cols-3 w-full sm:w-auto">
+                  <TabsTrigger value="trips" className="gap-1.5"><RouteIcon className="h-4 w-4" />Trips &amp; Operations</TabsTrigger>
+                  <TabsTrigger value="history" className="gap-1.5"><Clock className="h-4 w-4" />Trip History ({allTrips.length})</TabsTrigger>
                   <TabsTrigger value="profile" className="gap-1.5"><User className="h-4 w-4" />Driver Profile</TabsTrigger>
                 </TabsList>
                 <Button asChild variant="secondary" size="sm" className="shrink-0"><Link to="/invoice"><Receipt className="mr-1.5 h-4 w-4" />Completed Trips Invoicing</Link></Button>
@@ -149,8 +151,10 @@ function DriverPage() {
                 ) : (
                   <NewTrip driverId={me.user.id} driverName={me.profile?.full_name ?? ""} onDone={() => qc.invalidateQueries({ queryKey: ["my-trips"] })} />
                 )}
+              </TabsContent>
 
-                {/* All Trips Taken History */}
+              {/* Tab 2: Trip History */}
+              <TabsContent value="history" className="space-y-4">
                 <Card>
                   <CardHeader>
                     <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
@@ -595,6 +599,10 @@ function NewTrip({ driverId, driverName, onDone }: { driverId: string; driverNam
       );
       return;
     }
+    if (effectiveRates.rate_per_km <= 0 && effectiveRates.minimum_fare <= 0) {
+      toast.error(`Rate is not configured for ${selectedCab.name} (${activeType.name}). Contact admin to set the rate.`);
+      return;
+    }
     if (!/^\d{10}$/.test(f.phone.replace(/\D/g, "").slice(-10))) { toast.error("Enter a valid 10-digit phone"); return; }
     if (hasAdvance && (!advanceAmount || Number(advanceAmount) <= 0)) {
       toast.error("Please enter a valid advance payment amount (greater than 0)");
@@ -618,6 +626,9 @@ function NewTrip({ driverId, driverName, onDone }: { driverId: string; driverNam
       : null;
 
     const parsedAdvance = hasAdvance && Number(advanceAmount) > 0 ? Number(advanceAmount) : 0;
+    const uploadedStartPhoto = startOdoPhoto
+      ? await uploadOdometerPhoto(`${driverId}_${Date.now()}`, "start", startOdoPhoto)
+      : null;
 
     const payload: Record<string, unknown> = {
       driver_id: driverId,
@@ -631,7 +642,7 @@ function NewTrip({ driverId, driverName, onDone }: { driverId: string; driverNam
       cab_details: selectedCabDetails,
       cab_charge: selectedCab ? Number(selectedCab.cost || 0) : 0,
       start_odometer: f.start_odometer ? Number(f.start_odometer) : null,
-      start_odometer_photo: startOdoPhoto || null,
+      start_odometer_photo: uploadedStartPhoto,
       odometer_verified: false,
       advance_amount: parsedAdvance,
       start_time: new Date().toISOString(),
@@ -652,6 +663,9 @@ function NewTrip({ driverId, driverName, onDone }: { driverId: string; driverNam
     let error = insertRes.error;
     if (error && (error.message.includes("odometer") || error.message.includes("advance_amount") || error.message.includes("schema cache"))) {
       // Fallback if odometer or advance_amount column is not yet applied in remote database
+      if (startOdoPhoto) {
+        toast.warning("Odometer photo not saved: run supabase/add_odometer_photos.sql in Supabase SQL Editor");
+      }
       delete payload["start_odometer"];
       delete payload["start_odometer_photo"];
       delete payload["odometer_verified"];
@@ -732,6 +746,7 @@ function NewTrip({ driverId, driverName, onDone }: { driverId: string; driverNam
                       <>
                         <div className="text-xs text-muted-foreground mt-0.5 font-mono">
                           {inr(cardRates.rate_per_km)}/km
+                          {!cardRates.isCarRateApplied && <span className="ml-1 text-[10px] font-sans opacity-75">(default)</span>}
                         </div>
                         {cardRates.minimum_km > 0 && (
                           <div className="text-[11px] text-muted-foreground font-mono">
@@ -963,6 +978,10 @@ function OngoingTrip({ trip, onDone }: { trip: Tables<"trips">; onDone: () => vo
   const [endOdo, setEndOdo] = useState<string>(trip.end_odometer != null ? String(trip.end_odometer) : "");
   const [endOdoPhoto, setEndOdoPhoto] = useState<string>("");
   const [editingStartOdo, setEditingStartOdo] = useState<boolean>(!savedStartOdo);
+  const [tripStopped, setTripStopped] = useState(false);
+  const [stoppedEndPlace, setStoppedEndPlace] = useState<Place>(null);
+  const [stoppedTime, setStoppedTime] = useState<Date | null>(null);
+  const [stoppedMapKm, setStoppedMapKm] = useState<number>(0);
 
   const parsedStartOdo = startOdo.trim() !== "" ? Number(startOdo) : NaN;
   const parsedEndOdo = endOdo.trim() !== "" ? Number(endOdo) : NaN;
@@ -1032,11 +1051,7 @@ function OngoingTrip({ trip, onDone }: { trip: Tables<"trips">; onDone: () => vo
     }
   }
 
-  async function end() {
-    if (odoInvalid) {
-      toast.error(`End odometer (${parsedEndOdo}) cannot be less than Start odometer (${parsedStartOdo})`);
-      return;
-    }
+  async function stopTrip() {
     setBusy(true);
     let p = to;
     if (!p) {
@@ -1050,7 +1065,6 @@ function OngoingTrip({ trip, onDone }: { trip: Tables<"trips">; onDone: () => vo
       }
     }
 
-    // Use odometer distance if provided; otherwise calculate map road distance
     let fallbackMapKm = mapDistance ?? 0;
     if (odoKm == null && customDistance.trim() === "" && trip.start_lat != null && trip.start_lng != null) {
       const route = await roadRoute({ lat: trip.start_lat, lng: trip.start_lng }, p);
@@ -1060,17 +1074,35 @@ function OngoingTrip({ trip, onDone }: { trip: Tables<"trips">; onDone: () => vo
       fallbackMapKm = route.km;
     }
 
+    setStoppedEndPlace(p);
+    setStoppedTime(new Date());
+    setStoppedMapKm(fallbackMapKm);
+    setTripStopped(true);
+    setBusy(false);
+    toast.success("Trip stopped! Now enter closing odometer reading & upload odometer photo.");
+  }
+
+  async function end() {
+    if (odoInvalid) {
+      toast.error(`End odometer (${parsedEndOdo}) cannot be less than Start odometer (${parsedStartOdo})`);
+      return;
+    }
+    setBusy(true);
+    const p = stoppedEndPlace || to || { lat: trip.end_lat ?? trip.start_lat ?? 0, lng: trip.end_lng ?? trip.start_lng ?? 0, label: trip.end_address || trip.start_address || "Drop Location" };
     const finalKm =
       customDistance.trim() !== "" && !isNaN(Number(customDistance))
         ? Number(customDistance)
         : odoKm != null
           ? odoKm
-          : fallbackMapKm;
+          : stoppedMapKm;
 
-    const endTime = new Date();
+    const endTime = stoppedTime || new Date();
     const dur = Math.max(1, Math.round((endTime.getTime() - new Date(trip.start_time!).getTime()) / 60000));
     const finalStartOdo = startOdo.trim() !== "" && !isNaN(Number(startOdo)) ? Number(startOdo) : trip.start_odometer;
     const finalEndOdo = endOdo.trim() !== "" && !isNaN(Number(endOdo)) ? Number(endOdo) : null;
+    const uploadedEndPhoto = endOdoPhoto
+      ? await uploadOdometerPhoto(trip.id, "end", endOdoPhoto)
+      : null;
 
     const updatePayload: Record<string, unknown> = {
       end_time: endTime.toISOString(),
@@ -1079,7 +1111,7 @@ function OngoingTrip({ trip, onDone }: { trip: Tables<"trips">; onDone: () => vo
       end_address: p.label,
       start_odometer: finalStartOdo,
       end_odometer: finalEndOdo,
-      ...(endOdoPhoto ? { end_odometer_photo: endOdoPhoto } : {}),
+      ...(uploadedEndPhoto ? { end_odometer_photo: uploadedEndPhoto } : {}),
       distance_km: finalKm,
       duration_min: dur,
       status: "completed",
@@ -1087,6 +1119,9 @@ function OngoingTrip({ trip, onDone }: { trip: Tables<"trips">; onDone: () => vo
     let { error } = await supabase.from("trips").update(updatePayload as any).eq("id", trip.id);
     if (error && (error.message.includes("odometer") || error.message.includes("schema cache"))) {
       // Fallback if odometer columns are not yet in remote DB
+      if (endOdoPhoto) {
+        toast.warning("End odometer photo not saved: run supabase/add_odometer_photos.sql in Supabase SQL Editor");
+      }
       delete updatePayload["start_odometer"];
       delete updatePayload["end_odometer"];
       delete updatePayload["end_odometer_photo"];
@@ -1217,48 +1252,54 @@ function OngoingTrip({ trip, onDone }: { trip: Tables<"trips">; onDone: () => vo
               <Label className="flex items-center gap-1.5 text-[11px] text-ink-foreground font-semibold">
                 <Camera className="h-3.5 w-3.5 text-primary" /> End Odometer Photo (For Admin Verification)
               </Label>
-              <div className="flex flex-wrap items-center gap-3">
-                <label
-                  htmlFor="end-odo-photo-input"
-                  className="inline-flex items-center gap-1.5 cursor-pointer rounded-md border border-primary/40 bg-card px-3 py-1.5 text-xs font-semibold text-primary hover:bg-primary/10 transition-colors"
-                >
-                  <Camera className="h-4 w-4" />
-                  {endOdoPhoto ? "Retake End Photo" : "Take / Upload End Odometer Photo"}
-                </label>
-                <input
-                  id="end-odo-photo-input"
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  className="hidden"
-                  onChange={async (e) => {
-                    const file = e.target.files?.[0];
-                    if (!file) return;
-                    try {
-                      const compressed = await compressImage(file, 720, "image/jpeg", 0.72);
-                      setEndOdoPhoto(compressed);
-                      toast.success("End odometer photo attached");
-                    } catch {
-                      toast.error("Could not process odometer photo");
-                    }
-                  }}
-                />
-                {endOdoPhoto && (
-                  <div className="flex items-center gap-2 rounded-md border border-primary/30 bg-card p-1">
-                    <img src={endOdoPhoto} alt="End odometer" className="h-10 w-14 object-cover rounded" />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="h-7 w-7 text-destructive"
-                      onClick={() => setEndOdoPhoto("")}
-                      title="Remove photo"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                )}
-              </div>
+              {!tripStopped ? (
+                <p className="text-[11px] text-ink-foreground/75">
+                  End odometer photo upload unlocks only after you click <b>End Trip</b> below.
+                </p>
+              ) : (
+                <div className="flex flex-wrap items-center gap-3">
+                  <label
+                    htmlFor="end-odo-photo-input"
+                    className="inline-flex items-center gap-1.5 cursor-pointer rounded-md border border-primary/40 bg-card px-3 py-1.5 text-xs font-semibold text-primary hover:bg-primary/10 transition-colors"
+                  >
+                    <Camera className="h-4 w-4" />
+                    {endOdoPhoto ? "Retake End Photo" : "Take / Upload End Odometer Photo"}
+                  </label>
+                  <input
+                    id="end-odo-photo-input"
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      try {
+                        const compressed = await compressImage(file, 720, "image/jpeg", 0.72);
+                        setEndOdoPhoto(compressed);
+                        toast.success("End odometer photo attached");
+                      } catch {
+                        toast.error("Could not process odometer photo");
+                      }
+                    }}
+                  />
+                  {endOdoPhoto && (
+                    <div className="flex items-center gap-2 rounded-md border border-primary/30 bg-card p-1">
+                      <img src={endOdoPhoto} alt="End odometer" className="h-10 w-14 object-cover rounded" />
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="h-7 w-7 text-destructive"
+                        onClick={() => setEndOdoPhoto("")}
+                        title="Remove photo"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {odoInvalid && (
@@ -1298,9 +1339,15 @@ function OngoingTrip({ trip, onDone }: { trip: Tables<"trips">; onDone: () => vo
           </div>
         </div>
 
-        <Button size="lg" variant="destructive" className="w-full" onClick={end} disabled={busy || calculatingRoute || odoInvalid}>
-          <Square className="mr-1 h-5 w-5" />{busy ? "Ending trip…" : "End trip & Prepare Invoice"}
-        </Button>
+        {!tripStopped ? (
+          <Button size="lg" variant="destructive" className="w-full" onClick={stopTrip} disabled={busy || calculatingRoute || odoInvalid}>
+            <Square className="mr-1 h-5 w-5" />{busy ? "Stopping trip…" : "End Trip"}
+          </Button>
+        ) : (
+          <Button size="lg" className="w-full" onClick={end} disabled={busy || calculatingRoute || odoInvalid}>
+            <ArrowRight className="mr-1 h-5 w-5" />{busy ? "Saving & Opening Billing…" : "Next: Proceed to Billing"}
+          </Button>
+        )}
       </CardContent>
     </Card>
   );

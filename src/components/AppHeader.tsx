@@ -12,7 +12,7 @@ export function AppHeader({ title, name, backTo = "/" }: { title: string; name?:
       <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3">
         <div className="flex min-w-0 items-center gap-2">
           <BackButton to={backTo} />
-          <Link to="/dashboard" aria-label="Raman Travels dashboard"><Logo /></Link>
+          <Link to="/dashboard" aria-label="Raman Cabs dashboard"><Logo /></Link>
         </div>
         <div className="flex shrink-0 items-center gap-3">
           <div className="hidden text-right sm:block">

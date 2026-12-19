@@ -8,9 +8,9 @@ import { BRAND } from "@/lib/format";
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
-      { title: "Raman Travels — Trip Billing & Invoices" },
+      { title: "Raman Cabs — Trip Billing & Invoices" },
       { name: "description", content: "Track trips, calculate km charges and share invoices to customers on WhatsApp." },
-      { property: "og:title", content: "Raman Travels — Trip Billing & Invoices" },
+      { property: "og:title", content: "Raman Cabs — Trip Billing & Invoices" },
       { property: "og:description", content: "Track trips, calculate km charges and share invoices to customers on WhatsApp." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
@@ -66,9 +66,9 @@ function Index() {
             <div className="w-full max-w-sm rounded-2xl border border-primary/35 bg-gradient-to-b from-primary/10 via-ink to-ink p-4 shadow-[0_20px_60px_rgba(0,0,0,0.65)]">
               <div className="overflow-hidden rounded-xl border border-primary/40 bg-ink">
                 <img
-                  src="/brand-logo.jpg"
-                  alt="Raman Travels"
-                  className="aspect-square w-full object-cover"
+                  src="/raman-cabs-logo.jpg"
+                  alt="Raman Cabs"
+                  className="w-full h-auto object-contain bg-black"
                 />
               </div>
               <div className="mt-4 grid grid-cols-3 gap-2 text-center text-[11px]">

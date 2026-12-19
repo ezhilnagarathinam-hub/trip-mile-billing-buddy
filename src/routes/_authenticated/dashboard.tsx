@@ -3,10 +3,10 @@ import { useMe } from "@/hooks/use-auth";
 
 export const Route = createFileRoute("/_authenticated/dashboard")({
   head: () => ({ meta: [
-    { title: "Travel Workspace — Raman Travels" },
-    { name: "description", content: "Your Raman Travels workspace for trips and invoices." },
-    { property: "og:title", content: "Travel Workspace — Raman Travels" },
-    { property: "og:description", content: "Your Raman Travels workspace for trips and invoices." },
+    { title: "Travel Workspace — Raman Cabs" },
+    { name: "description", content: "Your Raman Cabs workspace for trips and invoices." },
+    { property: "og:title", content: "Travel Workspace — Raman Cabs" },
+    { property: "og:description", content: "Your Raman Cabs workspace for trips and invoices." },
     { property: "og:type", content: "website" },
     { name: "twitter:card", content: "summary" },
   ] }),

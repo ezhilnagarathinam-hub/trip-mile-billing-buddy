@@ -1,5 +1,5 @@
 export const BRAND = {
-  name: "Raman Travels",
+  name: "Raman Cabs",
   contact: "9942409322",
   support: "9786129527",
 };
